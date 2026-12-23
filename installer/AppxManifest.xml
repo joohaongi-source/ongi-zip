@@ -1,0 +1,36 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+ xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
+ xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
+ xmlns:desktop5="http://schemas.microsoft.com/appx/manifest/desktop/windows10/5"
+ xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+ xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+ xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+ IgnorableNamespaces="uap uap10 desktop4 desktop5 com rescap">
+ <Identity Name="ONGI.Zip.Explorer" Publisher="CN=ONGI ZIP Local Test" Version="0.2.1.0" ProcessorArchitecture="x64"/>
+ <Properties>
+   <DisplayName>ONGI ZIP</DisplayName><PublisherDisplayName>ONGI</PublisherDisplayName>
+   <Logo>ongi.png</Logo><uap10:AllowExternalContent>true</uap10:AllowExternalContent>
+ </Properties>
+ <Resources><Resource Language="ko-KR"/></Resources>
+ <Dependencies><TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22000.0" MaxVersionTested="10.0.26100.0"/></Dependencies>
+ <Applications>
+  <Application Id="OngiZip" Executable="ONGI ZIP.exe" uap10:RuntimeBehavior="win32App" uap10:TrustLevel="mediumIL">
+   <uap:VisualElements AppListEntry="none" DisplayName="ONGI ZIP" Description="온기집 탐색기 메뉴" BackgroundColor="transparent" Square150x150Logo="ongi.png" Square44x44Logo="ongi.png"/>
+   <Extensions>
+    <com:Extension Category="windows.comServer">
+     <com:ComServer><com:SurrogateServer DisplayName="ONGI ZIP">
+      <com:Class Id="E555BA6C-3211-4A89-B24D-B1192C65F9DE" Path="OngiZipMenu.dll" ThreadingModel="STA"/>
+     </com:SurrogateServer></com:ComServer>
+    </com:Extension>
+    <desktop4:Extension Category="windows.fileExplorerContextMenus">
+     <desktop4:FileExplorerContextMenus>
+      <desktop5:ItemType Type="*"><desktop5:Verb Id="OngiFile" Clsid="E555BA6C-3211-4A89-B24D-B1192C65F9DE"/></desktop5:ItemType>
+      <desktop5:ItemType Type="Directory"><desktop5:Verb Id="OngiFolder" Clsid="E555BA6C-3211-4A89-B24D-B1192C65F9DE"/></desktop5:ItemType>
+     </desktop4:FileExplorerContextMenus>
+    </desktop4:Extension>
+   </Extensions>
+  </Application>
+ </Applications>
+ <Capabilities><rescap:Capability Name="runFullTrust"/><rescap:Capability Name="unvirtualizedResources"/></Capabilities>
+</Package>

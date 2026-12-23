@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>온기집</title>
+  <defs>
+    <linearGradient id="back" x2=".2" y2="1">
+      <stop stop-color="#ffb533"/><stop offset="1" stop-color="#ed631c"/>
+    </linearGradient>
+    <linearGradient id="front" x1=".2" x2=".78" y2="1">
+      <stop stop-color="#ff802b"/><stop offset=".53" stop-color="#f84a26"/><stop offset="1" stop-color="#d32732"/>
+    </linearGradient>
+    <linearGradient id="pull" x1="0" x2=".4" y2="1">
+      <stop stop-color="#fff"/><stop offset=".67" stop-color="#fff7ec"/><stop offset="1" stop-color="#ffd6b2"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#back)" d="M8 55Q8 24 39 24H92Q103 24 111 32L129 50H215Q248 50 248 82V178H8Z"/>
+  <path fill="#fff3dc" d="M23 78Q23 63 38 63H216Q233 63 233 80V126H23Z"/>
+  <path fill="url(#front)" d="M8 62Q9 78 29 78H103Q114 78 121 84L130 91Q137 96 150 96H226Q245 96 248 80V199Q248 232 215 232H41Q8 232 8 199Z"/>
+  <path fill="#ffb04f" d="M8 62Q9 78 29 78H103Q114 78 121 84L130 91Q137 96 150 96H226Q245 96 248 80Q248 101 226 101H150Q136 101 127 94L118 87Q112 82 103 82H29Q8 82 8 62Z"/>
+  <path fill="#b32628" opacity=".78" d="M161 96H209V157Q209 178 185 178Q161 178 161 157Z"/>
+  <path fill="#fff5df" d="M162 96H187V107H162ZM182 108H208V119H182ZM162 120H187V131H162ZM182 132H208V143H182Z"/>
+  <path fill="#a5232b" opacity=".68" d="M171 150H199Q205 150 206 158L214 203Q215 215 203 215H167Q155 215 156 203L164 158Q165 150 171 150Z"/>
+  <path fill="url(#pull)" fill-rule="evenodd" d="M172 144H198Q204 144 206 152L214 197Q215 209 203 209H167Q155 209 156 197L164 152Q166 144 172 144ZM176 181Q172 181 172 185V191Q172 195 176 195H194Q198 195 198 191V185Q198 181 194 181Z"/>
+  <circle cx="85" cy="137" r="20" fill="#fff3be"/>
+  <path d="M43 145C43 201 127 201 127 145" fill="none" stroke="#fff" stroke-width="16" stroke-linecap="round"/>
+</svg>
