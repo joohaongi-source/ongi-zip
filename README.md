@@ -17,6 +17,14 @@ Download from the **[Latest Release](https://github.com/joohaongi-source/ongi-zi
   - Optional Desktop shortcut & Windows Explorer right-click menu registration
 - **`ONGI-ZIP-Work.exe`** — Portable single-file executable (no installation required)
 - **`ONGI-ZIP-Work-Source.zip`** — Full source archive
+- **`NOTICE.txt`** — Copyright and license texts for third-party code and fonts
+
+### Before You Install
+
+- **Windows may show "Windows protected your PC".** The app is not signed with a paid certificate. If you downloaded it from this page, choose **More info → Run anyway**.
+- **On Windows 11, the right-click items appear under "Show more options" (Shift+F10)** as separate entries. The first-level `ONGI ZIP >` submenu needs a signature that the PC trusts, so the downloaded installer alone does not add it.
+- This is a preview build. Some features were checked on Windows 11; Windows 10 has not been tested. Keep a copy of important files. The app's interface is in Korean.
+- Problems? Please open an [issue](https://github.com/joohaongi-source/ongi-zip/issues).
 
 ---
 
@@ -27,7 +35,7 @@ Download from the **[Latest Release](https://github.com/joohaongi-source/ongi-zi
 - **Smart Auto-Extract**: Automatically creates a subfolder when an archive has multiple top-level items so your folder stays clean.
 - **Built-in Image Preview & Encoding Switch**: Preview images directly inside archives without extracting; switch filename encoding (`F5`) to fix garbled Korean/CJK filenames cleanly.
 - **AES-256 Encryption & Integrity Test**: Create password-protected `ZIP`/`7Z` archives and test archive integrity with `Ctrl+T`.
-- **Explorer Right-Click Integration**: Compress, extract, or test from the `ONGI ZIP >` submenu in one click.
+- **Explorer Right-Click Integration**: Compress or extract in one click, without a settings window (see "Before You Install" for where the items appear).
 - **Drag-Out Extraction & Double-Click Open**: Drag files from an archive to the desktop or a folder, or open documents and images without extracting.
 - **Numeric Split & Join (`.001`)**: Split large archives by MiB and recombine with SHA-256 verification.
 
@@ -35,7 +43,7 @@ Download from the **[Latest Release](https://github.com/joohaongi-source/ongi-zi
 
 ## What's New in v0.3.0 (2026-12-31)
 
-- Drag-out extraction, double-click open, and an `ONGI ZIP >` Explorer submenu.
+- Drag-out extraction and double-click open. PCs already registered for the Windows 11 first-level menu also get an `ONGI ZIP >` submenu.
 - One-click compress and extract from Explorer, and faster handling of archives with many files.
 - Asks again after a wrong password; duplicate and non-working menu items removed.
 
@@ -83,4 +91,4 @@ Installer script is located in `installer/Setup.nsi` (built with NSIS 3.x).
 ## License
 
 Free to use for personal, commercial, educational, and public-sector purposes.
-Third-party crate licenses are listed in `NOTICE.txt` and `inventory.tsv` included in the release package. See [라이선스.md](./라이선스.md) for details.
+Third-party code and font licenses are in [NOTICE.txt](./NOTICE.txt); the dependency list is in [inventory.tsv](./inventory.tsv). See [라이선스.md](./라이선스.md) for details.
