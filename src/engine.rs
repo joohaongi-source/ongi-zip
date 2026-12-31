@@ -18,8 +18,14 @@ pub struct Settings {
  pub alg:usize,pub dict:usize,pub block:usize,pub toolbar_items:[bool;10],pub tree:bool,pub right:bool,pub status:bool,pub toolbar:bool,pub comment:bool,pub cols:[bool;11],pub theme:usize,pub font:f32,pub level:usize,pub custom:i64,pub format:usize,pub purpose:usize,pub verify_mb:u64,pub verify:bool,pub open:bool,pub dest:String,pub collision:usize,pub limit:u64,pub exclude:String,pub warn:String,pub encoding:usize,pub recent:Vec<PathBuf>,pub remember:bool,pub flat:bool,pub close_pack:bool,pub close_unpack:bool,pub smart:bool,pub threads:usize,pub solid:bool,pub split:u64,pub top:bool,pub ram:usize,pub shell:bool,pub quick_zip:bool,pub ext:Vec<String>,pub context:[bool;8],pub auto:bool,
  /// 완료 창 자동 닫기를 기본으로 바꾼 설정 판. 예전 파일에는 없어 0으로 읽힌다.
  #[serde(default)]pub flow:u32,
+ /// 압축이 끝나면 폴더 열기. 풀기는 open을 쓴다.
+ pub open_pack:bool,
 }
-impl Default for Settings {fn default()->Self{ Self{alg:0,dict:16,block:32,toolbar_items:[true;10],tree:true,right:true,status:true,toolbar:true,comment:false,cols:[true,true,true,true,true,true,false,false,false,false,false],theme:1,font:13.,level:3,custom:7,format:0,purpose:0,verify_mb:0,verify:true,open:false,dest:String::new(),collision:0,limit:32,exclude:String::new(),warn:RISK.into(),encoding:0,recent:vec![],remember:false,flat:false,close_pack:true,close_unpack:true,smart:true,threads:1,solid:true,split:0,top:false,ram:256,shell:false,quick_zip:true,ext:vec![],context:[true;8],auto:false,flow:1}}}
+impl Default for Settings {fn default()->Self{ Self{alg:0,dict:16,block:32,toolbar_items:[true;10],tree:true,right:true,status:true,toolbar:true,comment:false,cols:[true,true,true,true,true,true,false,false,false,false,false],theme:1,font:13.,level:3,custom:7,format:0,purpose:0,verify_mb:0,verify:true,open:false,dest:String::new(),collision:0,limit:32,exclude:String::new(),warn:RISK.into(),encoding:0,recent:vec![],remember:false,flat:false,close_pack:true,close_unpack:true,smart:true,threads:1,solid:true,split:0,top:false,ram:256,shell:false,quick_zip:true,ext:vec![],context:[true;8],auto:false,flow:1,open_pack:false}}}
+#[cfg(test)]
+// 시험이 실제 사용자의 설정이나 동시에 도는 다른 시험의 설정을 바꾸지 않게 한다.
+pub fn settings_file()->PathBuf{std::env::temp_dir().join(format!("ongi-zip-test-{}-{:?}",std::process::id(),std::thread::current().id())).join("settings.json")}
+#[cfg(not(test))]
 pub fn settings_file()->PathBuf{std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default().join("ONGI ZIP").join("settings.json")}
 impl Settings{
  pub fn load()->Self{Self::load_at(&settings_file())}
@@ -112,6 +118,41 @@ impl Dirs{
  }
  fn make(&mut self,p:&Path)->Result<()>{if !self.check(p)?{fs::create_dir_all(p)?;self.missing.clear();ensure!(self.check(p)?,"폴더를 만들 수 없습니다: {}",p.display());}Ok(())}
 }
+/// 받는 곳에 아직 없는 맨 위 폴더들. 임시 폴더 안에 같은 모양으로 만들어 한 번에 옮깁니다.
+struct Trees{near:PathBuf,root:PathBuf,fresh:BTreeMap<String,(std::ffi::OsString,Fresh)>}
+#[derive(Clone,Copy,PartialEq)]
+enum Fresh{No,Yes,Moved}
+impl Trees{
+ fn new(near:&Path,tmp:&Path)->Self{Self{near:near.into(),root:tmp.join("tree"),fresh:BTreeMap::new()}}
+ /// 새 폴더 안에 들어갈 경로면 임시 위치를, 이미 있는 폴더에 섞이거나 폴더 밖의 파일이면 None을 줍니다.
+ fn place(&mut self,out:&Path)->Option<PathBuf>{
+  let rel=out.strip_prefix(&self.near).ok()?;let mut parts=rel.components();let top=parts.next()?.as_os_str().to_owned();parts.next()?;
+  let near=&self.near;let e=self.fresh.entry(top.to_string_lossy().to_lowercase()).or_insert_with(||{let new=missing(&near.join(&top));(top,if new{Fresh::Yes}else{Fresh::No})});
+  (e.1==Fresh::Yes).then(||self.root.join(rel))
+ }
+ /// 완성된 폴더를 통째로 옮깁니다. 백신이 검사 중이거나 그 사이 폴더가 생겼으면 건너뛰고, 그 폴더는 파일마다 옮깁니다.
+ fn settle(&mut self,dirs:&mut Dirs,j:&Job)->Result<()>{
+  dirs.check(&self.near)?;
+  for (top,state) in self.fresh.values_mut().filter(|x|x.1==Fresh::Yes){
+   let (from,to)=(self.root.join(&*top),self.near.join(&*top));
+   for wait in [0,20,40,80,160]{checkpoint(j)?;std::thread::sleep(Duration::from_millis(wait));
+    if !missing(&to){break}if move_new(&from,&to).is_ok(){*state=Fresh::Moved;break}}
+  }Ok(())
+ }
+ fn moved(&self,out:&Path)->bool{
+  out.strip_prefix(&self.near).ok().and_then(|r|r.components().next()).is_some_and(|c|self.fresh.get(&c.as_os_str().to_string_lossy().to_lowercase()).is_some_and(|x|x.1==Fresh::Moved))
+ }
+}
+fn missing(p:&Path)->bool{matches!(fs::symlink_metadata(p),Err(e) if e.kind()==io::ErrorKind::NotFound)}
+/// 같은 이름이 있으면 절대 덮어쓰지 않는 이동.
+fn move_new(from:&Path,to:&Path)->io::Result<()>{
+ use std::os::windows::ffi::OsStrExt;
+ #[link(name="kernel32")]extern "system"{fn MoveFileExW(from:*const u16,to:*const u16,flags:u32)->i32;}
+ // 긴 경로에서도 되도록 확장 경로로 바꿉니다.
+ let wide=|p:PathBuf|p.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+ let (a,b)=(wide(from.canonicalize()?),wide(parent(to).canonicalize()?.join(to.file_name().unwrap_or_default())));
+ if unsafe{MoveFileExW(a.as_ptr(),b.as_ptr(),0)}==0{Err(io::Error::last_os_error())}else{Ok(())}
+}
 fn safe_dirs(p:&Path)->Result<()>{Dirs::default().check(p).map(|_|())}
 pub fn unique(p:&Path)->PathBuf{if !p.exists(){return p.into()}let s=p.file_stem().unwrap_or_default().to_string_lossy();let e=p.extension().map(|x|format!(".{}",x.to_string_lossy())).unwrap_or_default();for n in 2..1000000{let q=parent(p).join(format!("{s} ({n}){e}"));if !q.exists(){return q}}p.into()}
 
@@ -180,9 +221,33 @@ fn visit_zip<R:Send>(list:&List,s:&Settings,pw:&str,sel:&BTreeSet<String>,j:&Job
  let (small,big):(Vec<usize>,Vec<usize>)=(0..list.items.len()).filter(|&i|wanted(&list.items[i],sel)).partition(|&i|list.items[i].size<=SMALL);
  ordered(&small,workers(s),16,j,one,|&i,r|sink(i,r))?;ordered(&big,1,1,j,one,|&i,r|sink(i,r))
 }
-pub fn verify(list:&List,s:&Settings,pw:&str,j:&Job)->Result<()>{
+pub fn verify(list:&List,s:&Settings,pw:&str,j:&Job)->Result<()>{verify_with(list,s,pw,j,&Default::default())}
+/// 저장된 조각을 다시 읽어 풀고 확인합니다. 조각이 빈틈없이 이어지고 끝 표시가 맞으면 전체를 한 줄기로 푼 것과 같습니다.
+fn check_pieces(file:&Shared,start:u64,size:u64,v:&[Piece],s:&Settings,j:&Job)->Result<u32>{
+ let mut at=start;let spots:Vec<(usize,u64)>=v.iter().enumerate().map(|(i,p)|{let o=at;at+=p.len as u64;(i,o)}).collect();
+ let mut all=crc32fast::Hasher::new();
+ ordered(&spots,workers(s),1,j,|&(i,at)|{let n=piece_size(size,i);BENCH.with_borrow_mut(|(raw,_)|{raw.resize(v[i].len as usize,0);let mut r=file.clone();r.seek(io::SeekFrom::Start(at))?;r.read_exact(raw)?;
+  let mut z=flate2::Decompress::new(false);let mut out=Vec::with_capacity(n+1);
+  let end=z.decompress_vec(raw,&mut out,flate2::FlushDecompress::Sync)?;
+  let mut h=crc32fast::Hasher::new();h.update(&out);ensure!(!matches!(end,flate2::Status::StreamEnd)&&out.len()==n&&z.total_in()==raw.len()as u64&&h.clone().finalize()==v[i].crc,"결과 검사 실패 · checksum");Ok(h)})},
+  |&(i,_),h|{all.combine(&h);advance(j,piece_size(size,i));Ok(())})?;
+ let mut tail=[0;2];let mut r=file.clone();r.seek(io::SeekFrom::Start(at))?;r.read_exact(&mut tail)?;ensure!(tail==[3,0],"결과 검사 실패 · checksum");Ok(all.finalize())
+}
+fn verify_with(list:&List,s:&Settings,pw:&str,j:&Job,pieces:&Pieces)->Result<()>{
  ensure!(list.total<=s.limit<<30,"검사 용량 제한 초과");stage(j,"무결성 검사",list.total,list.items.len());
- if is_zip(&kind(&list.path)){return visit_zip(list,s,pw,&Default::default(),j,|_,_,r|{io::copy(r,&mut io::sink())?;Ok(())},|_,_|Ok(()))}
+ if is_zip(&kind(&list.path)){
+ let mut rest=BTreeSet::new();
+ if !pieces.is_empty(){let file=Shared::new(File::open(&list.path)?)?;let mut a=zip::ZipArchive::new(file.clone())?;ensure!(a.len()==list.items.len(),"압축파일이 바뀌었습니다");
+  for (i,it) in list.items.iter().enumerate(){
+   if let Some(v)=pieces.get(&it.name){let (start,crc)={let e=a.by_index_raw(i)?;
+    // 저장 방식으로 바뀐 항목 등은 아래의 일반 검사로 넘깁니다.
+    let whole=e.compression()==zip::CompressionMethod::Deflated&&!e.encrypted()&&e.size()==it.size&&v.len()as u64==it.size.div_ceil(PIECE)&&e.compressed_size()==v.iter().map(|p|p.len as u64).sum::<u64>()+2;
+    (e.data_start().filter(|_|whole),e.crc32())};
+    if let Some(start)=start{begin(j,&it.name,it.size);ensure!(check_pieces(&file,start,it.size,v,s,j)?==crc,"결과 검사 실패 · checksum");j.lock().unwrap().n+=1;continue}}
+   // 폴더를 넣으면 그 안의 파일까지 다시 고르게 되고, 폴더에는 검사할 내용이 없습니다.
+   if it.dir{j.lock().unwrap().n+=1;}else{rest.insert(it.name.clone());}}
+  if rest.is_empty(){return Ok(())}}
+ return visit_zip(list,s,pw,&rest,j,|_,_,r|{io::copy(r,&mut io::sink())?;Ok(())},|_,_|Ok(()))}
  visit(list,s,pw,&Default::default(),j,|_,r|{io::copy(r,&mut io::sink())?;Ok(())})
 }
 pub fn destination(list:&List,base:&Path,mode:usize)->PathBuf{
@@ -206,38 +271,46 @@ pub fn extract(list:&List,base:&Path,sel:&BTreeSet<String>,s:&Settings,pw:&str,j
  ensure!(out!=list.path,"원본 압축파일과 같은 경로입니다");
  if exists&&s.collision!=2{out=unique(&out)}
  ensure!(reserved.insert(out.to_string_lossy().to_lowercase()),"결과 이름 충돌. 빈 폴더에 풀어 주세요");outs[i]=Some(out);}
+ // 새로 생길 폴더는 임시 폴더 안에 완성된 모양으로 풀어 두었다가 통째로 옮깁니다. 파일마다 이름을 바꾸지 않아도 됩니다.
+ let mut trees=Trees::new(near,tmp.path());let plan:Vec<Option<PathBuf>>=outs.iter().map(|o|o.as_ref().and_then(|o|trees.place(o))).collect();
+ {let mut made=HashSet::new();for p in plan.iter().flatten(){checkpoint(j)?;let up=parent(p);if made.insert(up.to_path_buf()){fs::create_dir_all(up)?;}}
+ for f in &folders{checkpoint(j)?;if let Some(p)=trees.place(f){if made.insert(p.clone()){fs::create_dir_all(p)?;}}}}
  stage(j,"압축 풀기",total,list.items.iter().filter(|x|wanted(x,sel)).count());
- let write=|r:&mut dyn Read,big:bool|->Result<tempfile::TempPath>{
- let mut t=NamedTempFile::new_in(tmp.path())?;if big{let mut buffer=BufWriter::with_capacity(262144,&mut t);io::copy(r,&mut buffer)?;buffer.flush()?;}else{let mut v=vec![];r.read_to_end(&mut v)?;t.write_all(&v)?;}
+ let write=|i:usize,r:&mut dyn Read,big:bool|->Result<Option<tempfile::TempPath>>{
+ let fill=|t:&mut File,r:&mut dyn Read|->Result<()>{if big{let mut buffer=BufWriter::with_capacity(262144,t);io::copy(r,&mut buffer)?;buffer.flush()?;}else{let mut v=vec![];r.read_to_end(&mut v)?;t.write_all(&v)?;}Ok(())};
  // 파일을 바로 닫아 백신 검사와 저장이 동시에 진행되게 합니다.
- let t=t.into_temp_path();
+ let mark=|p:&Path|->Result<()>{
  // 다운로드 파일의 보안 구역 표시는 복원된 파일에도 유지합니다.
- if let Some(zone)=zone_data.as_ref(){let mut dest=t.as_os_str().to_os_string();dest.push(":Zone.Identifier");fs::write(dest,zone).context("인터넷 출처 정보를 보존할 수 없습니다")?;}
- Ok(t)};
- let threads=workers(s);let mut ready:Vec<(usize,tempfile::TempPath)>=vec![];
+ if let Some(zone)=zone_data.as_ref(){let mut dest=p.as_os_str().to_os_string();dest.push(":Zone.Identifier");fs::write(dest,zone).context("인터넷 출처 정보를 보존할 수 없습니다")?;}Ok(())};
+ if let Some(p)=&plan[i]{let mut f=File::create_new(p)?;fill(&mut f,r)?;drop(f);mark(p)?;return Ok(None)}
+ let mut t=NamedTempFile::new_in(tmp.path())?;fill(t.as_file_mut(),r)?;let t=t.into_temp_path();mark(&t)?;Ok(Some(t))};
+ let threads=workers(s);let mut ready:Vec<(usize,Option<tempfile::TempPath>)>=vec![];
  if is_zip(&kind(&list.path)){
- visit_zip(list,s,pw,sel,j,|i,it,r|{if outs[i].is_none(){io::copy(r,&mut io::sink())?;return Ok(None)}Ok(Some(write(r,it.size>SMALL)?))},|i,t|{if let Some(t)=t{ready.push((i,t));}Ok(())})?;
+ visit_zip(list,s,pw,sel,j,|i,it,r|{if outs[i].is_none(){io::copy(r,&mut io::sink())?;return Ok(None)}Ok(Some(write(i,r,it.size>SMALL)?))},|i,t|{if let Some(t)=t{ready.push((i,t));}Ok(())})?;
  }else{
  // 순서대로만 읽을 수 있는 형식은 읽기는 하나, 저장은 여러 스레드가 맡습니다.
  let places:BTreeMap<&str,usize>=list.items.iter().enumerate().filter(|(i,_)|outs[*i].is_some()).map(|(i,it)|(it.name.as_str(),i)).collect();
  let (tx,rx)=std::sync::mpsc::sync_channel::<(usize,Vec<u8>)>(threads*4);let rx=Mutex::new(rx);let done=Mutex::new(vec![]);let failed=Mutex::new(None::<anyhow::Error>);
  let fail=||failed.lock().unwrap().take();
  let read=std::thread::scope(|scope|{
- if threads>1{for _ in 0..threads{scope.spawn(||loop{let m=rx.lock().unwrap().recv();let Ok((i,v))=m else{return};match write(&mut v.as_slice(),false){Ok(t)=>done.lock().unwrap().push((i,t)),Err(e)=>{failed.lock().unwrap().get_or_insert(e);}}});}}
+ if threads>1{for _ in 0..threads{scope.spawn(||loop{let m=rx.lock().unwrap().recv();let Ok((i,v))=m else{return};match write(i,&mut v.as_slice(),false){Ok(t)=>done.lock().unwrap().push((i,t)),Err(e)=>{failed.lock().unwrap().get_or_insert(e);}}});}}
  let tx=tx;visit(list,s,pw,sel,j,|it,r|{
  if let Some(e)=fail(){return Err(e)}
  let Some(&i)=places.get(it.name.as_str())else{io::copy(r,&mut io::sink())?;return Ok(())};
- if threads>1&&it.size<=SMALL{let mut v=Vec::with_capacity(it.size as usize);r.read_to_end(&mut v)?;tx.send((i,v)).map_err(|_|anyhow!("저장 작업이 중단되었습니다"))?;}else{let t=write(r,it.size>SMALL)?;done.lock().unwrap().push((i,t));}
+ if threads>1&&it.size<=SMALL{let mut v=Vec::with_capacity(it.size as usize);r.read_to_end(&mut v)?;tx.send((i,v)).map_err(|_|anyhow!("저장 작업이 중단되었습니다"))?;}else{let t=write(i,r,it.size>SMALL)?;done.lock().unwrap().push((i,t));}
  Ok(())})});
  read?;if let Some(e)=fail(){return Err(e)}ready=done.into_inner().unwrap();ready.sort_by_key(|x|x.0);
  }
  checkpoint(j)?;let old=Mutex::new(vec![]);let created=AtomicUsize::new(0);let count=ready.len();
  let result=(||->Result<()>{let mut dirs=Dirs::default();
+ // 폴더째 옮긴 파일은 아래의 파일별 옮기기에서 빠집니다. 옮기지 못한 폴더는 기존처럼 파일마다 옮깁니다.
+ trees.settle(&mut dirs,j)?;let ready:Vec<_>=ready.into_iter().filter(|(i,_)|{let gone=trees.moved(outs[*i].as_ref().unwrap());if gone{created.fetch_add(1,SeqCst);}!gone}).collect();
+ folders.retain(|f|!trees.moved(f));
  for out in &folders{checkpoint(j)?;dirs.make(out)?;}
  for (i,_) in &ready{checkpoint(j)?;dirs.make(parent(outs[*i].as_ref().unwrap()))?;}
- let ready:Vec<_>=ready.into_iter().map(|(i,t)|(i,Mutex::new(Some(t)))).collect();
+ let ready:Vec<_>=ready.into_iter().map(|(i,t)|(i,Mutex::new(t))).collect();
  // 덮어쓰기는 백업과 되돌리기 순서를 지키도록 하나씩 처리합니다.
- ordered(&ready,if s.collision==2{1}else{threads},16,j,|(i,t)|{let out=outs[*i].as_ref().unwrap();let t=t.lock().unwrap().take().context("임시 파일 누락")?;
+ ordered(&ready,if s.collision==2{1}else{threads},16,j,|(i,t)|{let out=outs[*i].as_ref().unwrap();let t=match t.lock().unwrap().take(){Some(t)=>t,None=>tempfile::TempPath::try_from_path(plan[*i].as_ref().context("임시 파일 누락")?)?};
  if s.collision==2&&out.exists(){let m=fs::symlink_metadata(out)?;ensure!(m.is_file()&&!reparse(&m),"덮어쓸 수 없는 대상입니다");
  let backup=unique(&out.with_file_name(format!("{}.ongi-backup",leaf(out))));fs::hard_link(out,&backup)?;old.lock().unwrap().push((out.clone(),backup));t.persist(out)?;}
  else{t.persist_noclobber(out).map_err(|e|if e.error.kind()==io::ErrorKind::AlreadyExists{anyhow!("작업 중 같은 이름의 파일이 생겼습니다")}else{e.into()})?;created.fetch_add(1,SeqCst);}
@@ -293,8 +366,8 @@ fn tar_pack<W:Write>(out:W,src:&[Source],s:&Settings,j:&Job)->Result<W>{
  let mut h=tar::Header::new_gnu();h.set_metadata(&fs::metadata(&x.path)?);h.set_size(x.size);h.set_cksum();a.append_data(&mut h,&x.name,open_src(x,j)?)?;}
  j.lock().unwrap().n+=1;Ok(())})?;Ok(a.into_inner()?)
 }
-fn zip_one<W:Write+Seek>(a:&mut zip::ZipWriter<W>,x:&Source,s:&Settings,pw:&str,j:&Job)->Result<()>{
- use zip::write::SimpleFileOptions;checkpoint(j)?;let data=load(x,j)?;
+fn zip_one<W:Write+Seek>(a:&mut zip::ZipWriter<W>,x:&Source,s:&Settings,pw:&str,j:&Job)->Result<Option<Vec<Piece>>>{
+ use zip::write::SimpleFileOptions;let mut pieces=None;checkpoint(j)?;let data=load(x,j)?;
  let mut o=SimpleFileOptions::default().large_file(x.size>=0xffff_ffff-65536);
  let m=match &data{Some((m,_))=>m.clone(),None=>fs::metadata(&x.path)?};
  if let Ok(t)=m.modified(){let t=time::OffsetDateTime::from(t);if let Ok(dt)=zip::DateTime::from_date_and_time(t.year() as u16,t.month() as u8,t.day(),t.hour(),t.minute(),t.second()){o=o.last_modified_time(dt)}}
@@ -303,16 +376,48 @@ fn zip_one<W:Write+Seek>(a:&mut zip::ZipWriter<W>,x:&Source,s:&Settings,pw:&str,
  if lev==0{o=o.compression_method(zip::CompressionMethod::Stored)}else{o=o.compression_method(zip::CompressionMethod::Deflated).compression_level(Some(lev));}
  if !pw.is_empty(){o=o.with_aes_encryption(zip::AesMode::Aes256,pw);}
  a.start_file(&x.name,o)?;
- if let Some((_,v))=&data{a.write_all(v)?;advance(j,v.len());}else{let n=io::copy(&mut open_src(x,j)?,a)?;ensure!(n==x.size,"압축 중 파일 변경");}}
- j.lock().unwrap().n+=1;Ok(())
+ if let Some((_,v))=&data{a.write_all(v)?;advance(j,v.len());}
+ // 암호 ZIP과 Zopfli(초고압축)는 라이브러리가 한 줄기로 처리해야 해서 기존 방식을 씁니다.
+ else if (1..=9).contains(&lev)&&pw.is_empty(){pieces=Some(zip_pieces(a,x,lev as u32,s,j)?);}else{let n=io::copy(&mut open_src(x,j)?,a)?;ensure!(n==x.size,"압축 중 파일 변경");}}
+ j.lock().unwrap().n+=1;Ok(pieces)
+}
+// ── 큰 파일 하나를 조각으로 나눠 동시에 압축 ──
+// 조각마다 앞 조각을 참조하지 않고 바이트 경계에서 끝나므로, 이어 붙이면 표준 Deflate 한 줄기가 됩니다.
+const PIECE:u64=1<<20;
+/// 압축한 조각의 길이와 원본 CRC. 결과 검사도 조각마다 동시에 할 수 있게 남겨 둡니다.
+#[derive(Clone,Copy)]
+struct Piece{len:u32,crc:u32}
+type Pieces=BTreeMap<String,Vec<Piece>>;
+fn piece_size(total:u64,i:usize)->usize{(total-i as u64*PIECE).min(PIECE)as usize}
+// 스레드마다 읽기 공간과 압축기를 한 번만 준비해 조각마다 다시 씁니다.
+type Bench=(Vec<u8>,Option<(u32,flate2::Compress)>);
+thread_local!{static BENCH:std::cell::RefCell<Bench>=const{std::cell::RefCell::new((Vec::new(),None))};}
+fn deflate_piece(v:&[u8],lev:u32,tool:&mut Option<(u32,flate2::Compress)>)->Result<Vec<u8>>{
+ if tool.as_ref().is_none_or(|t|t.0!=lev){*tool=Some((lev,flate2::Compress::new(flate2::Compression::new(lev),false)));}
+ let z=&mut tool.as_mut().unwrap().1;z.reset();let mut out=Vec::with_capacity(v.len()/2+1024);
+ loop{let used=z.total_in()as usize;z.compress_vec(&v[used..],&mut out,flate2::FlushCompress::Sync)?;
+  // 출력 공간이 남았을 때만 경계 표시까지 모두 나온 것입니다.
+  if z.total_in()as usize==v.len()&&out.len()<out.capacity(){return Ok(out)}out.reserve(v.len()/2+1024);}
+}
+fn zip_pieces<W:Write+Seek>(a:&mut zip::ZipWriter<W>,x:&Source,lev:u32,s:&Settings,j:&Job)->Result<Vec<Piece>>{
+ begin(j,&x.name,x.size);let f=File::open(&x.path)?;ensure!(f.metadata()?.len()==x.size,"압축 도중 파일 크기 변경");let f=Shared::new(f)?;
+ let order:Vec<usize>=(0..x.size.div_ceil(PIECE)as usize).collect();let mut list=Vec::with_capacity(order.len());let mut all=crc32fast::Hasher::new();
+ ordered(&order,workers(s),1,j,|&i|BENCH.with_borrow_mut(|(v,tool)|{v.resize(piece_size(x.size,i),0);let mut r=f.clone();r.seek(io::SeekFrom::Start(i as u64*PIECE))?;r.read_exact(v).context("압축 중 파일 변경")?;
+  let mut h=crc32fast::Hasher::new();h.update(v);let out=deflate_piece(v,lev,tool)?;Ok((out,h,v.len()))}),|_,(out,h,n)|{checkpoint(j)?;
+  // SAFETY: 막 시작한 암호 없는 Deflate 항목에 완성된 Deflate 조각만 차례로 씁니다. 끝 표시는 finish가 붙입니다.
+  unsafe{a.get_mut()}.context("ZIP 쓰기 오류")?.write_all(&out)?;list.push(Piece{len:out.len()as u32,crc:h.clone().finalize()});all.combine(&h);advance(j,n);Ok(())})?;
+ ensure!(f.file.metadata()?.len()==x.size,"압축 중 파일 변경");
+ // SAFETY: 길이와 CRC는 위에서 쓴 조각 전체를 순서대로 합친 값입니다.
+ unsafe{a.set_file_metadata(x.size,all.finalize())}?;Ok(list)
 }
 // 작은 파일 묶음을 스레드마다 따로 압축한 뒤 원래 순서대로 이어 붙입니다.
-fn zip_add<W:Write+Seek>(a:&mut zip::ZipWriter<W>,src:&[Source],s:&Settings,pw:&str,j:&Job)->Result<()>{
+fn zip_add<W:Write+Seek>(a:&mut zip::ZipWriter<W>,src:&[Source],s:&Settings,pw:&str,j:&Job)->Result<Pieces>{
+ let mut pieces=Pieces::new();
  let mut groups=vec![];let mut left=src;
  while !left.is_empty(){let mut n=0;let mut bytes=0;while n<left.len()&&n<64&&left[n].size<=SMALL&&bytes<=4*SMALL{bytes+=left[n].size;n+=1;}let(g,rest)=left.split_at(n.max(1));groups.push(g);left=rest;}
  ordered(&groups,workers(s),1,j,|g|{if g[0].size>SMALL{return Ok(None)}
  let mut part=zip::ZipWriter::new(io::Cursor::new(vec![]));for x in *g{zip_one(&mut part,x,s,pw,j)?;}Ok(Some(part.finish()?))},
- |g,part|{checkpoint(j)?;if let Some(p)=part{a.merge_archive(zip::ZipArchive::new(p)?)?;Ok(())}else{zip_one(a,&g[0],s,pw,j)}})
+ |g,part|{checkpoint(j)?;if let Some(p)=part{a.merge_archive(zip::ZipArchive::new(p)?)?;}else if let Some(v)=zip_one(a,&g[0],s,pw,j)?{pieces.insert(g[0].name.clone(),v);}Ok(())})?;Ok(pieces)
 }
 fn seven_pack<W:Write+Seek>(out:W,src:&[Source],s:&Settings,pw:&str,j:&Job)->Result<()> {
  let mut a=sz::ArchiveWriter::new(out)?;
@@ -379,9 +484,9 @@ fn single(src:&[Source],out:&Path,s:&Settings,pw:&str,j:&Job)->Result<String>{
  ensure!(out.is_absolute()&&FORMATS.contains(&k.as_str()),"저장 경로와 확장자를 확인하세요");safe_dirs(parent(out))?;
  let mut tmp=tempfile::Builder::new().prefix(".ongi-").suffix(&format!(".{k}")).tempfile_in(parent(out))?;
  stage(j,"압축 중",total,src.len());
- let writer=Count(BufWriter::with_capacity(262144,tmp.as_file_mut()),j,0);let lev=s.strength().clamp(1,9) as u32;
+ let mut pieces=Pieces::new();let writer=Count(BufWriter::with_capacity(262144,tmp.as_file_mut()),j,0);let lev=s.strength().clamp(1,9) as u32;
  match k.as_str(){
- "zip"=>{let mut a=zip::ZipWriter::new(writer);zip_add(&mut a,src,s,pw,j)?;a.finish()?.flush()?;}
+ "zip"=>{let mut a=zip::ZipWriter::new(writer);pieces=zip_add(&mut a,src,s,pw,j)?;a.finish()?.flush()?;}
  "7z"=>seven_pack(writer,src,s,pw,j)?,
  "tar"=>tar_pack(writer,src,s,j)?.flush()?,
  "tar.gz"=>tar_pack(flate2::write::GzEncoder::new(writer,flate2::Compression::new(lev)),src,s,j)?.finish()?.flush()?,
@@ -399,7 +504,7 @@ fn single(src:&[Source],out:&Path,s:&Settings,pw:&str,j:&Job)->Result<String>{
   if let Some(smaller)=store_expanded(tmp.path(),j)?{tmp=smaller;}
  }
  tmp.as_file().sync_all()?;let packed=tmp.as_file().metadata()?.len();
- if s.verify&&total>=s.verify_mb.saturating_mul(1<<20){let list=scan(tmp.path(),s,pw,j)?;ensure!(list.total==total,"결과 크기 검증 실패");verify(&list,s,pw,j)?;}
+ if s.verify&&total>=s.verify_mb.saturating_mul(1<<20){let list=scan(tmp.path(),s,pw,j)?;ensure!(list.total==total,"결과 크기 검증 실패");verify_with(&list,s,pw,j,&pieces)?;}
  checkpoint(j)?;tmp.persist_noclobber(out)?;
  let split=String::new();
  Ok(format!("{}개 항목 · {} → {} · 절감 {}\n{}{}",src.len(),human(total),human(packed),ratio(total,packed),out.display(),split))
@@ -494,3 +599,5 @@ pub fn free_bytes(p:&Path)->Result<u64>{
  if unsafe{GetDiskFreeSpaceExW(name.as_ptr(),&mut avail,std::ptr::null_mut(),std::ptr::null_mut())}==0{return Err(io::Error::last_os_error().into())}
  Ok(avail)
 }
+
+#[cfg(test)] #[path="engine_tests.rs"] mod tests;

@@ -219,3 +219,9 @@ fn 메뉴_밖에서_놓으면_아무것도_고르지_않고_닫힌다(){
  let p=title(&ctx,&mut s,"파일");for _ in 0..2{left(&ctx,&mut s,p,true);left(&ctx,&mut s,p,false);}
  assert!(!shown(&frame(&ctx,&mut s,vec![]),"다른 이름으로 저장"));
 }
+/// 글자를 찾아 누른다. 위치에 상관없이 찾으므로 작은 작업창에서도 쓴다.
+pub(super) fn tap(ctx:&egui::Context,s:&mut Screen,text:&str){
+ wait(ctx,s,3);let o=frame(ctx,s,vec![]);
+ let p=texts(&o).into_iter().find(|(t,_)|t==text).unwrap_or_else(||panic!("화면에 없음: {text}")).1;click(ctx,s,p,PointerButton::Primary);
+}
+pub(super) fn wait(ctx:&egui::Context,s:&mut Screen,n:usize){for _ in 0..n{frame(ctx,s,vec![]);std::thread::sleep(Duration::from_millis(5));}}

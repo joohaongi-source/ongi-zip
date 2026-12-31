@@ -7,6 +7,8 @@ use crate::password::{self,Ask};
 use std::{path::{Path,PathBuf},sync::{Arc,Mutex,atomic::{AtomicBool,Ordering},mpsc},collections::{BTreeSet},time::{Instant,Duration},process::Command,fs,io::Read};
 use anyhow::{Result,ensure};
 use rfd::FileDialog;
+#[path="small.rs"]
+pub mod small;
 const TOOLS:[&str;10]=["새 압축","열기","압축 풀기","자동 풀기","선택 풀기","파일 추가","파일 삭제","압축파일 검사","찾기","환경설정"];
 // 설정 창은 오른쪽 위 ‘환경설정’ 단추와 F5로만 연다. 메뉴에 다시 넣지 않는다.
 const MENUS:[(&str,&str);6]=[
@@ -41,6 +43,8 @@ pub struct Screen{
  pub launch:Option<(String,Vec<PathBuf>)>,note:String,risk:Vec<String>,plan:Option<Plan>,oneshot:bool,jump:Option<usize>,
  /// 메뉴 제목과 펼친 목록의 위치, 그리고 메뉴에서 왼쪽 버튼을 누르고 있는지.
  bars:Vec<Rect>,drop:Option<Rect>,holding:bool,shut:bool,
+ /// 우클릭으로 실행돼 작은 작업창만 띄울 때의 작업과 마지막으로 맞춘 창 크기.
+ pub small:Option<flow::Work>,fit:Vec2,home:Option<Pos2>,fresh:bool,
 }
 fn choose(ui:&mut Ui,id:&str,value:&mut usize,labels:&[&str]){
  *value=(*value).min(labels.len()-1);
@@ -180,6 +184,7 @@ impl Screen{
  }
  /// 탐색기에서 넘어온 명령을 실행한다.
  fn open_with(&mut self,ctx:&egui::Context,flag:&str,mut v:Vec<PathBuf>){
+ self.small_start();
  let format=FORMATS[self.cfg.format];
  if flow::PACK.contains(&flag){
   if flag=="--setup"||flag=="--new"&&!self.cfg.quick_zip{self.show_new(v);return}
@@ -210,6 +215,8 @@ impl Screen{
  self.list=Some(Arc::new(l));
  }
  fn poll(&mut self,ctx:&egui::Context){
+ // 작업창에서 환경설정을 보는 동안 작업은 계속하고, 결과는 설정을 닫은 뒤에 처리한다.
+ if self.small.is_some()&&self.dlg=="환경설정"{return}
  let Some(t)=&self.task else{return};let Ok(r)=t.rx.try_recv()else{ctx.request_repaint_after(Duration::from_millis(100));return};self.task=None;
  let retry=self.pending.take();let back=std::mem::take(&mut self.back);
  // 물어서 받은 암호가 맞았으면, 열려 있는 같은 파일에서는 다시 묻지 않는다.
@@ -220,7 +227,7 @@ impl Screen{
  Ok(Done::Ready)=>self.note="암호를 확인했습니다. 다시 끌어다 놓으면 풀립니다.".into(),
  Ok(Done::Message(x))=>self.msg=x,
  // 성공은 팝업 없이 아래 상태 줄에만 남긴다. 우클릭 작업은 설정에 따라 바로 닫는다.
- Ok(Done::Packed(p,pw,x))=>{self.last=Some(parent(&p).into());if self.after{open_folder(parent(&p))}self.announce(true,"압축을 마쳤습니다.",leaf(&p),parent(&p).into());if !self.finish(ctx,self.cfg.close_pack){let note=format!("압축 완료 · {} · {}",leaf(&p),x.lines().next().unwrap_or_default());self.load(ctx,p,pw);self.note=note;}}
+ Ok(Done::Packed(p,pw,x))=>{self.last=Some(parent(&p).into());if self.after{open_folder(parent(&p))}self.announce(true,"압축을 마쳤습니다.",leaf(&p),parent(&p).into());if !self.finish(ctx,self.cfg.close_pack)&&self.small.is_none(){let note=format!("압축 완료 · {} · {}",leaf(&p),x.lines().next().unwrap_or_default());self.load(ctx,p,pw);self.note=note;}}
  Ok(Done::Each(p))=>{self.last=Some(parent(&p).into());if self.after{open_folder(parent(&p))}self.announce(true,"각각 압축을 마쳤습니다.",leaf(parent(&p)),parent(&p).into());self.finish(ctx,self.cfg.close_pack);self.note="각각 압축 완료".into();}
  Ok(Done::Extracted(p,x))=>{self.last=Some(p.clone());if self.after{open_folder(&p)}self.announce(false,"압축 풀기를 마쳤습니다.",x.lines().next().unwrap_or_default().into(),p.clone());self.finish(ctx,self.cfg.close_unpack);self.note=format!("풀기 완료 · {}",x.lines().next().unwrap_or_default());}
  Ok(Done::Risk(p,names))=>self.warn(p,names),
@@ -662,9 +669,9 @@ impl Screen{
     });
     ui.label("Windows 11에서는 ‘추가 옵션 표시’에서 전체 항목을 볼 수 있습니다.");
  }
- 3=>Self::pack_opts(ui,e,true),
+ 3=>{Self::pack_opts(ui,e,true);ui.checkbox(&mut e.open_pack,"우클릭 압축이 끝나면 폴더 열기");}
  4=>{field(ui,"기본 위치",&mut e.dest);if ui.button("폴더 선택…").clicked(){if let Some(p)=FileDialog::new().pick_folder(){e.dest=p.display().to_string();}}if ui.button("원본 위치 사용").clicked(){e.dest.clear();}
- ui.checkbox(&mut e.auto,"기본값으로 자동 풀기");ui.checkbox(&mut e.open,"완료하면 폴더 열기");ui.label("이름이 같은 경우");choose(ui,"dups",&mut e.collision,&DUPS);ui.label("파일명 해석 · 적용하면 목록을 다시 읽습니다.");choose(ui,"charset",&mut e.encoding,&ENC);}
+ ui.checkbox(&mut e.auto,"기본값으로 자동 풀기");ui.checkbox(&mut e.open,"풀기가 끝나면 폴더 열기");ui.label("이름이 같은 경우");choose(ui,"dups",&mut e.collision,&DUPS);ui.label("파일명 해석 · 적용하면 목록을 다시 읽습니다.");choose(ui,"charset",&mut e.encoding,&ENC);}
  _=>{field(ui,"경고할 확장자",&mut e.warn);field(ui,"제외할 확장자",&mut e.exclude);ui.horizontal(|ui|{ui.label("해제 용량 제한 GiB");ui.add(DragValue::new(&mut e.limit).range(1..=65536));});ui.label("실행파일 자동 실행 금지 · 위험 경로 및 연결 폴더 차단\n파일명 경고는 바이러스 검사 결과가 아닙니다.");}
  }});});});
  ui.separator();ui.horizontal(|ui|{if ui.button("기본값으로").clicked(){self.edit=Settings::default();}
@@ -675,25 +682,16 @@ impl Screen{
   self.msg=format!("적용 실패 · {err}{rollback}");return
  }
  self.cfg=e;if ok{self.dlg=""}
- if self.cfg.encoding!=old.encoding{if let Some(l)=&self.list{let path=l.path.clone();let key=self.key.clone();self.dlg="";self.reset();self.load(ctx,path,key);}}
+ if self.small.is_none()&&self.cfg.encoding!=old.encoding{if let Some(l)=&self.list{let path=l.path.clone();let key=self.key.clone();self.dlg="";self.reset();self.load(ctx,path,key);}}
  }});});
  }
- fn dialogs(&mut self,ctx:&egui::Context){
- if let Some(t)=&mut self.task{
- if !t.hidden{Window::new("작업 진행").id(Id::new("job")).collapsible(false).default_width(520.).anchor(Align2::CENTER_CENTER,Vec2::ZERO).show(ctx,|ui|{
- let mut p=t.j.lock().unwrap();let elapsed=t.start.elapsed().as_secs_f64();let speed=(p.done as f64/elapsed.max(0.001))as u64;
- ui.strong(&p.title);ui.label(&p.detail);ui.label(&p.file);
- ui.label(format!("완료 {} / {}개   ·   {} / {}",p.n,p.count,human(p.done),human(p.total)));
- if p.total>0{ui.add(ProgressBar::new((p.done as f32/p.total as f32).min(1.)).show_percentage());}else{ui.spinner();}
- if p.size>0{ui.add(ProgressBar::new((p.current as f32/p.size as f32).min(1.)).text("현재 파일"));}
- ui.label(format!("경과 {:.1}초   ·   {}/초   ·   남은 시간 {}",elapsed,human(speed),if p.total>p.done&&speed>0{format!("약 {}초",(p.total-p.done)/speed)}else{"계산 중".to_owned()}));
- if p.output>0{ui.label(format!("기록 {}   ·   현재 절감 {}",human(p.output),ratio(p.done,p.output)));}
- ui.horizontal(|ui|{if ui.button(if p.pause{"계속"}else{"일시정지"}).clicked(){p.pause=!p.pause;}if ui.button("취소").clicked(){p.cancel=true;p.pause=false;}if ui.button("백그라운드 실행").clicked(){t.hidden=true;}ui.checkbox(&mut self.after,"완료 후 폴더 열기");});});}return}
- if !self.msg.is_empty(){let mut open=true;Window::new("ONGI ZIP").open(&mut open).collapsible(false).default_width(515.).anchor(Align2::CENTER_CENTER,Vec2::ZERO).show(ctx,|ui|{
- ScrollArea::vertical().max_height(ctx.screen_rect().height()*0.62).show(ui,|ui|{ui.add(Label::new(&self.msg).selectable(true).wrap());});
- ui.separator();ui.horizontal(|ui|{if ui.button("확인").clicked(){self.msg.clear();}if ui.button("내용 복사").clicked(){ctx.copy_text(self.msg.clone())}if let Some(p)=&self.last{if ui.button("결과 폴더 열기").clicked(){open_folder(p)}}});});if !open{self.msg.clear()}return}
- let d=self.dlg;if d.is_empty(){return}let mut shown=true;
- Window::new(d).resizable(false).collapsible(false).open(&mut shown).anchor(Align2::CENTER_CENTER,Vec2::ZERO).default_width((if d=="환경설정"{720.0_f32}else{570.0_f32}).min(ctx.screen_rect().width()-60.)).default_height(ctx.screen_rect().height()-116.).show(ctx,|ui|{
+ /// 결과나 오류 안내의 내용.
+ fn message(&mut self,ui:&mut Ui,ctx:&egui::Context){
+ ScrollArea::vertical().max_height(if self.small.is_some(){380.}else{ctx.screen_rect().height()*0.62}).show(ui,|ui|{ui.add(Label::new(&self.msg).selectable(true).wrap());});
+ ui.separator();ui.horizontal(|ui|{if ui.button("확인").clicked(){self.msg.clear();}if ui.button("내용 복사").clicked(){ctx.copy_text(self.msg.clone())}if let Some(p)=&self.last{if ui.button("결과 폴더 열기").clicked(){open_folder(p)}}});
+ }
+ /// 이름이 d인 창의 내용. 큰 화면에서는 떠 있는 창에, 우클릭 작업에서는 작은 작업창에 그린다.
+ fn dialog(&mut self,ui:&mut Ui,ctx:&egui::Context,d:&'static str){
  if d=="환경설정"{self.settings(ui,ctx);return}
  if d=="작업 완료"{
   let mut close=false;let colors=self.colors(ctx);
@@ -706,7 +704,7 @@ impl Screen{
   }
   if close||ui.input(|i|i.key_pressed(Key::Enter)){self.dismiss(ctx);}return
  }
- ScrollArea::vertical().max_height(ctx.screen_rect().height()-145.).show(ui,|ui|{
+ ScrollArea::vertical().max_height(if self.small.is_some(){420.}else{ctx.screen_rect().height()-145.}).show(ui,|ui|{
  match d{
  "새 압축"=>{
  self.add_inputs(ui);ui.separator();Self::pack_opts(ui,&mut self.pack,false);
@@ -754,15 +752,33 @@ impl Screen{
  self.start(ctx,move|j|{let note=if d=="압축파일 설명 편집"{&new}else{&l.comment};let r=if d=="이름 바꾸기"{Some((old.as_str(),new.as_str()))}else{None};let msg=rewrite(&l,&out,&remove,r,&add,note,&s,j)?;Ok(Done::Packed(out,String::new(),msg))});}}}
  }
  });ui.separator();if ui.button("취소").clicked(){self.dismiss(ctx);}
+ }
+ fn dialogs(&mut self,ctx:&egui::Context){
+ if let Some(t)=&mut self.task{
+ if !t.hidden{Window::new("작업 진행").id(Id::new("job")).collapsible(false).default_width(520.).anchor(Align2::CENTER_CENTER,Vec2::ZERO).show(ctx,|ui|{
+ let mut p=t.j.lock().unwrap();let elapsed=t.start.elapsed().as_secs_f64();let speed=(p.done as f64/elapsed.max(0.001))as u64;
+ ui.strong(&p.title);ui.label(&p.detail);ui.label(&p.file);
+ ui.label(format!("완료 {} / {}개   ·   {} / {}",p.n,p.count,human(p.done),human(p.total)));
+ if p.total>0{ui.add(ProgressBar::new((p.done as f32/p.total as f32).min(1.)).show_percentage());}else{ui.spinner();}
+ if p.size>0{ui.add(ProgressBar::new((p.current as f32/p.size as f32).min(1.)).text("현재 파일"));}
+ ui.label(format!("경과 {:.1}초   ·   {}/초   ·   남은 시간 {}",elapsed,human(speed),if p.total>p.done&&speed>0{format!("약 {}초",(p.total-p.done)/speed)}else{"계산 중".to_owned()}));
+ if p.output>0{ui.label(format!("기록 {}   ·   현재 절감 {}",human(p.output),ratio(p.done,p.output)));}
+ ui.horizontal(|ui|{if ui.button(if p.pause{"계속"}else{"일시정지"}).clicked(){p.pause=!p.pause;}if ui.button("취소").clicked(){p.cancel=true;p.pause=false;}if ui.button("백그라운드 실행").clicked(){t.hidden=true;}ui.checkbox(&mut self.after,"완료 후 폴더 열기");});});}return}
+ if !self.msg.is_empty(){let mut open=true;Window::new("ONGI ZIP").open(&mut open).collapsible(false).default_width(515.).anchor(Align2::CENTER_CENTER,Vec2::ZERO).show(ctx,|ui|{
+self.message(ui,ctx);});if !open{self.msg.clear()}return}
+ let d=self.dlg;if d.is_empty(){return}let mut shown=true;
+ Window::new(d).resizable(false).collapsible(false).open(&mut shown).anchor(Align2::CENTER_CENTER,Vec2::ZERO).default_width((if d=="환경설정"{720.0_f32}else{570.0_f32}).min(ctx.screen_rect().width()-60.)).default_height(ctx.screen_rect().height()-116.).show(ctx,|ui|{
+ self.dialog(ui,ctx,d);
  });if !shown&&!self.dlg.is_empty(){self.dismiss(ctx);}
  }
 
  pub fn draw(&mut self,ctx:&egui::Context){
- if !self.init{self.init=true;self.cfg=Settings::load();
+ if !self.init{self.init=true;self.fresh=true;self.cfg=Settings::load();
  std::thread::spawn(||open_item::sweep(&open_item::home(),open_item::RECENT));}
  if let Some((flag,v))=self.launch.take(){self.open_with(ctx,&flag,v);}
  self.poll(ctx);
  look::style(ctx,self.colors(ctx),self.cfg.font);
+ if self.small.is_some(){if std::mem::take(&mut self.fresh){ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if self.cfg.top{WindowLevel::AlwaysOnTop}else{WindowLevel::Normal}));}self.small_draw(ctx);return}
  let title=format!("ONGI ZIP     {}",self.list.as_ref().map(|l|format!("—   {}",leaf(&l.path))).unwrap_or_default());
  let tag=format!("{title} {}",self.cfg.top);if self.title!=tag{self.title=tag;ctx.send_viewport_cmd(ViewportCommand::Title(title));if !std::env::args_os().any(|a|a=="--screenshot"){ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if self.cfg.top{WindowLevel::AlwaysOnTop}else{WindowLevel::Normal}));}}
  if self.task.is_some()&&ctx.input(|i|i.viewport().close_requested()){ctx.send_viewport_cmd(ViewportCommand::CancelClose);if let Some(t)=&mut self.task{t.j.lock().unwrap().cancel=true;t.hidden=false;}}

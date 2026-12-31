@@ -5,6 +5,18 @@ use std::{collections::BTreeSet,fs,io,path::{Path,PathBuf},thread::sleep,time::{
 
 /// 여러 항목을 받아 압축하는 명령. 나머지 명령은 압축파일을 대상으로 한다.
 pub const PACK:[&str;6]=["--new","--setup","--zip","--quick","--7z","--each"];
+/// 추가 옵션 메뉴가 파일마다 프로그램을 따로 실행하는 명령 (shell.rs의 FLAGS). 새 하위 메뉴의 나머지 명령은
+/// 고른 항목을 한 번에 넘기므로 기다리지 않는다.
+const APART:[&str;3]=["--new","--quick","--each"];
+/// 작은 작업창에서 하는 일.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Work{Pack,Unpack,Test}
+/// 우클릭 작업이면 작은 작업창으로 띄운다. 압축 설정 창과 열기는 큰 화면을 쓴다.
+pub fn small(flag:&str,s:&Settings)->Option<Work>{match flag{
+ "--zip"|"--quick"|"--7z"|"--each"=>Some(Work::Pack),
+ "--new" if s.quick_zip=>Some(Work::Pack),
+ "--here"|"--auto"|"--named"|"--choose"=>Some(Work::Unpack),
+ "--test"=>Some(Work::Test),_=>None}}
 /// 따로 실행된 프로그램을 기다리는 시간. 새 항목이 오면 다시 센다.
 const QUIET:Duration=Duration::from_millis(600);
 
@@ -22,7 +34,7 @@ pub fn launch(args:Vec<std::ffi::OsString>)->std::result::Result<Option<(String,
  let paths:Vec<PathBuf>=args.into_iter().skip(usize::from(!flag.is_empty())).map(PathBuf::from).collect();
  if paths.is_empty(){return Ok(None)}
  // 추가 옵션 메뉴는 고른 파일마다 프로그램을 따로 실행하므로 여기서 한 묶음으로 모은다.
- if paths.len()>1||!PACK.contains(&flag.as_str()){return Ok(Some((flag,paths)))}
+ if paths.len()>1||!APART.contains(&flag.as_str()){return Ok(Some((flag,paths)))}
  match collect(&parent(&settings_file()).join("queue"),&flag,&paths,QUIET){Some(v)=>Ok(Some((flag,v))),None=>Err(())}
 }
 /// 거의 동시에 실행된 프로그램들의 경로를 모은다. 다른 프로그램이 내 경로를 가져갔으면 None.

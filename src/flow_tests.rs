@@ -18,7 +18,7 @@ fn zip_of(dir:&Path,name:&str,items:&[(&str,&[u8])],pw:&str)->PathBuf{
  let out=dir.join(name);create(&v,&out,&Settings::default(),pw,&job()).unwrap();out
 }
 fn screen(cfg:Settings,flag:&str,paths:&[&Path])->Screen{
- Screen{init:true,cfg,launch:Some((flag.into(),paths.iter().map(|p|p.to_path_buf()).collect())),..Default::default()}
+ Screen{init:true,small:flow::small(flag,&cfg),cfg,launch:Some((flag.into(),paths.iter().map(|p|p.to_path_buf()).collect())),..Default::default()}
 }
 /// 작업이 멈출 때까지 화면을 돌리고, 프로그램이 스스로 닫혔는지 알려 준다.
 fn drive(s:&mut Screen)->bool{
@@ -277,4 +277,62 @@ fn 작업을_취소하면_팝업_없이_닫힌다(){
  s.launch=None;s.oneshot=true;s.start(&egui::Context::default(),move|j|{rx.recv()?;checkpoint(j)?;unreachable!()});
  s.task.as_ref().unwrap().j.lock().unwrap().cancel=true;tx.send(()).unwrap();
  assert!(drive(&mut s));quiet(&s);assert_eq!(files(d.path()),["a.zip"]);
+}
+#[test]
+#[allow(non_snake_case)]
+fn 우클릭_즉시_실행만_작은_작업창을_쓴다(){
+ use flow::Work::*;let s=Settings::default();
+ for f in ["--zip","--quick","--7z","--each","--new"]{assert_eq!(flow::small(f,&s),Some(Pack),"{f}");}
+ for f in ["--here","--auto","--named","--choose"]{assert_eq!(flow::small(f,&s),Some(Unpack),"{f}");}
+ assert_eq!(flow::small("--test",&s),Some(Test));
+ for f in ["","--setup"]{assert_eq!(flow::small(f,&s),None,"{f}");}
+ assert_eq!(flow::small("--new",&Settings{quick_zip:false,..Default::default()}),None);
+}
+#[test]
+#[allow(non_snake_case)]
+fn 새_하위_메뉴는_파일_하나여도_기다리지_않는다(){
+ for f in ["--zip","--7z","--setup"]{
+  let t=Instant::now();let got=flow::launch(vec![f.into(),"C:\\a.txt".into()]).unwrap().unwrap();
+  assert_eq!(got,(f.to_owned(),vec![PathBuf::from("C:\\a.txt")]));assert!(t.elapsed()<Duration::from_millis(200),"{f}");
+ }
+}
+#[test]
+#[allow(non_snake_case)]
+fn 작업창_옵션은_환경설정에_남고_압축과_풀기를_구별한다(){
+ use super::menu_tests::{context,tap,wait};
+ Settings::default().save().unwrap(); // 앞선 시험이 같은 번호로 남긴 설정을 지운다
+ let d=temp();let z=zip_of(d.path(),"a.zip",&[("가.txt",b"1")],"");let f=put(d.path(),"나.txt",b"2");let ctx=context();
+ for (flag,p) in [("--zip",&f),("--here",&z)]{
+  let mut s=screen(Settings::default(),flag,&[p]);s.launch=None;s.small_start();s.oneshot=true;
+  let (tx,rx)=mpsc::channel::<()>();let to=d.path().to_path_buf();let pack=flag=="--zip";
+  s.start(&ctx,move|_|{let _=rx.recv();Ok(if pack{Done::Packed(to.join("x.zip"),String::new(),String::new())}else{Done::Extracted(to,String::new())})});
+  tap(&ctx,&mut s,"끝나면 폴더 열기");tap(&ctx,&mut s,"끝나면 자동으로 닫기");
+  let c=Settings::load();
+  if pack{assert!(c.open_pack&&!c.close_pack&&!c.open&&c.close_unpack)}else{assert!(c.open&&!c.close_unpack)}
+  s.after=false;
+  // 환경설정을 보는 동안 작업이 끝나도 화면을 빼앗지 않고, 닫으면 완료 화면이 나온다.
+  s.edit=s.cfg.clone();s.dlg="환경설정";tx.send(()).unwrap();wait(&ctx,&mut s,20);
+  assert_eq!(s.dlg,"환경설정");assert!(s.task.is_some());
+  tap(&ctx,&mut s,"취소");wait(&ctx,&mut s,5);assert_eq!(s.dlg,"작업 완료","{flag}");
+  // 완료 화면에서 환경설정을 열었다 닫아도 완료 화면으로 돌아온다.
+  s.dlg="환경설정";tap(&ctx,&mut s,"취소");wait(&ctx,&mut s,3);assert_eq!(s.dlg,"작업 완료","{flag}");
+  assert!(closes(&mut s,|s,c|s.dismiss(c)));
+ }
+}
+#[test]
+#[allow(non_snake_case)]
+fn 작업창에서_물음을_취소하면_빈_창을_남기지_않고_끝난다(){
+ let d=temp();let a=zip_of(d.path(),"a.zip",&[("설치.exe",b"MZ")],"");let b=zip_of(d.path(),"b.zip",&[("가.txt",b"1")],"비밀");
+ for (p,flag,dlg) in [(&a,"--here","실행 파일 주의"),(&b,"--here","암호로 열기"),(&b,"--choose","압축 풀기")]{
+  let mut s=screen(Settings::default(),flag,&[p]);assert!(!drive(&mut s));assert_eq!(s.dlg,dlg);
+  s.dismiss(&egui::Context::default());assert!(drive(&mut s),"{dlg}");
+ }
+ assert_eq!(files(d.path()),["a.zip","b.zip"]);
+}
+#[test]
+#[allow(non_snake_case)]
+fn 압축파일_검사는_결과를_보여_주고_확인하면_끝난다(){
+ let d=temp();let z=zip_of(d.path(),"a.zip",&[("가.txt",b"1")],"");
+ let mut s=screen(Settings::default(),"--test",&[&z]);assert!(!drive(&mut s));assert!(s.msg.contains("검사 통과"),"{}",s.msg);
+ s.msg.clear();assert!(drive(&mut s));
 }

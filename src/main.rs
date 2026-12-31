@@ -25,9 +25,18 @@ fn main() -> eframe::Result<()> {
     // 같은 묶음을 다른 창이 맡았으면 창을 띄우지 않고 끝낸다.
     let Ok(mut launch) = flow::launch(std::env::args_os().skip(1).collect()) else { return Ok(()) };
     let mut options = eframe::NativeOptions::default();
-    options.viewport = egui::ViewportBuilder::default()
-        .with_inner_size([1200.0, 740.0]).with_min_inner_size([780.0, 490.0])
-        .with_drag_and_drop(true);
+    let cfg = engine::Settings::load();
+    let small = launch.as_ref().and_then(|(flag, _)| flow::small(flag, &cfg));
+    options.viewport = if small.is_some() {
+        // 우클릭 작업은 진행 막대가 있는 작은 창만 띄운다. 크기는 내용에 맞춰 스스로 바꾼다.
+        options.centered = true;
+        egui::ViewportBuilder::default().with_inner_size(preview::small::first_size(&cfg))
+            .with_resizable(false).with_maximize_button(false)
+    } else {
+        egui::ViewportBuilder::default()
+            .with_inner_size([1200.0, 740.0]).with_min_inner_size([780.0, 490.0])
+            .with_drag_and_drop(true)
+    };
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("ongi.png")) {
         options.viewport = options.viewport.with_icon(icon);
     }
@@ -70,6 +79,7 @@ fn main() -> eframe::Result<()> {
         ctx.set_fonts(fonts);
         let mut screen = preview::Screen::default();
         screen.launch = launch.take();
+        screen.small = small;
         Ok(Box::new(Review { screen, output, frames: 0,
             #[cfg(windows)]
             lettering: Default::default(),
