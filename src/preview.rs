@@ -758,8 +758,8 @@ impl Screen{
  if !t.hidden{Window::new("작업 진행").id(Id::new("job")).collapsible(false).default_width(520.).anchor(Align2::CENTER_CENTER,Vec2::ZERO).show(ctx,|ui|{
  let mut p=t.j.lock().unwrap();let elapsed=t.start.elapsed().as_secs_f64();let speed=(p.done as f64/elapsed.max(0.001))as u64;
  ui.strong(&p.title);ui.label(&p.detail);ui.label(&p.file);
- ui.label(format!("완료 {} / {}개   ·   {} / {}",p.n,p.count,human(p.done),human(p.total)));
- if p.total>0{ui.add(ProgressBar::new((p.done as f32/p.total as f32).min(1.)).show_percentage());}else{ui.spinner();}
+ ui.label(if p.total>0{format!("완료 {} / {}개   ·   {} / {}",p.n,p.count,human(p.done),human(p.total))}else{format!("완료 {} / {}개",p.n,p.count)});
+ if let Some(v)=p.part(){ui.add(ProgressBar::new(v).show_percentage());}else{ui.spinner();}
  if p.size>0{ui.add(ProgressBar::new((p.current as f32/p.size as f32).min(1.)).text("현재 파일"));}
  ui.label(format!("경과 {:.1}초   ·   {}/초   ·   남은 시간 {}",elapsed,human(speed),if p.total>p.done&&speed>0{format!("약 {}초",(p.total-p.done)/speed)}else{"계산 중".to_owned()}));
  if p.output>0{ui.label(format!("기록 {}   ·   현재 절감 {}",human(p.output),ratio(p.done,p.output)));}

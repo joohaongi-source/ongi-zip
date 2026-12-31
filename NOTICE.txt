@@ -1,4 +1,4 @@
-ONGI ZIP 0.4.0 — Cargo dependency notices
+ONGI ZIP 0.4.1 — Cargo dependency notices
 Includes development and platform-specific dependencies. See inventory for unverified entries.
 
 

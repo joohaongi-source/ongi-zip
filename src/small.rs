@@ -65,8 +65,8 @@ impl Screen{
    });
    let speed=(p.done as f64/elapsed.as_secs_f64().max(0.001))as u64;
    let left=if p.total>p.done&&speed>0&&!p.pause{format!("   ·   남은 시간 {}",clock((p.total-p.done)/speed))}else{String::new()};
-   bar(ui,colors,"전체",(p.total>0).then(||part(p.done,p.total)),&format!("경과 {}{left}",clock(elapsed.as_secs())));
-   let count=if p.count>0{format!("{} / {}개   ·   {} / {}",p.n,p.count,human(p.done),human(p.total))}else{String::new()};
+   bar(ui,colors,"전체",p.part(),&format!("경과 {}{left}",clock(elapsed.as_secs())));
+   let count=if p.count>0&&p.total==0{format!("{} / {}개",p.n,p.count)}else if p.count>0{format!("{} / {}개   ·   {} / {}",p.n,p.count,human(p.done),human(p.total))}else{String::new()};
    bar(ui,colors,"현재 파일",(p.size>0).then(||part(p.current,p.size)),&count);
    // 파일 이름이 비어도 줄 높이를 지켜 창 크기가 흔들리지 않게 한다.
    let name=if p.file.is_empty(){" "}else{&p.file};
@@ -99,7 +99,7 @@ impl Screen{
   let what=match self.small{Some(Work::Pack)=>"압축하기",Some(Work::Unpack)=>"압축 풀기",_=>"압축파일 검사"};
   if self.ended.is_some(){return format!("완료 · {what} - ONGI ZIP")}
   let Some(t)=&self.task else{return format!("{what} - ONGI ZIP")};let p=t.j.lock().unwrap();
-  if p.total>0{format!("{:.0}% {what} - ONGI ZIP",(part(p.done,p.total)*100.).floor())}else{format!("{what} - ONGI ZIP")}
+  if p.title=="마무리하는 중"{format!("마무리하는 중 · {what} - ONGI ZIP")}else if let Some(v)=p.part(){format!("{:.0}% {what} - ONGI ZIP",(v*100.).floor())}else{format!("{what} - ONGI ZIP")}
  }
  /// 작은 작업창의 한 화면. 할 일도 물을 것도 없으면 프로그램을 끝낸다.
  pub(super) fn small_draw(&mut self,ctx:&egui::Context){

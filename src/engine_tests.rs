@@ -76,12 +76,24 @@ fn folder_appearing_midway_is_merged_not_replaced(){
  complete(&out.join("묶음"));assert_eq!(fs::read(out.join("묶음/남의 파일.txt")).unwrap(),b"keep");no_temp(&out);
 }
 #[test]
-fn busy_folder_falls_back_to_each_file(){
- // 폴더 이동이 끝내 안 되는 상황: 받는 이름을 다른 것이 차지했다.
- let t=tempfile::tempdir().unwrap();let tmp=t.path().join(".ongi-x");let mut x=Trees::new(t.path(),&tmp);
- let p=x.place(&t.path().join("새/a.txt")).unwrap();put(&p,b"a");assert!(x.place(&t.path().join("a.txt")).is_none());
- fs::create_dir(t.path().join("새")).unwrap();x.settle(&mut Dirs::default(),&job()).unwrap();
- assert!(!x.moved(&t.path().join("새/a.txt"))&&p.exists());assert!(move_new(&tmp.join("tree/새"),&t.path().join("새")).is_err()&&p.exists());
+fn busy_file_only_slows_its_own_folder(){
+ use std::os::windows::fs::OpenOptionsExt;
+ let t=tempfile::tempdir().unwrap();let root=t.path().canonicalize().unwrap();let (a,z)=(root.join("a"),root.join("z"));fs::create_dir(&z).unwrap();
+ let mut b=Branch::default();for (i,n) in ["새/잠김/1.txt","새/편함/2.txt","새/편함/깊이/3.txt","4.txt"].iter().enumerate(){let p:PathBuf=Path::new(n).components().collect();put(&a.join(&p),n.as_bytes());b.add(&p,Some(i));}
+ assert_eq!(b.count,4);
+ // 백신처럼 파일을 잡고 있으면 그 폴더만 파일마다 옮길 대상으로 남는다.
+ let held=fs::OpenOptions::new().read(true).share_mode(1).open(a.join("새/잠김/1.txt".replace('/',"\\"))).unwrap();
+ let (mut left,mut n)=(vec![],0);let r=b.settle(&a,&z,&mut Dirs::default(),&mut 60,&mut left,&mut |k|n+=k,&job());drop(held);r.unwrap();
+ left.sort();assert!(left.contains(&3)&&left.len()+n==4,"{left:?} {n}");
+ // 이미 있는 이름은 절대 덮어쓰지 않는다.
+ put(&z.join("4.txt"),b"mine");assert_eq!(move_new(&a.join("4.txt"),&z.join("4.txt")).unwrap_err().kind(),io::ErrorKind::AlreadyExists);assert_eq!(fs::read(z.join("4.txt")).unwrap(),b"mine");
+}
+#[test]
+fn finishing_step_reports_every_file(){
+ let t=tempfile::tempdir().unwrap();let (_,l,s)=sample(t.path());
+ for have in [false,true]{let out=t.path().join(format!("곳{have}"));if have{put(&out.join("묶음/하위1/내 것.txt"),b"m");}
+  let j=job();extract(&l,&out,&Default::default(),&s,"",&j).unwrap();complete(&out.join("묶음"));
+  let p=j.lock().unwrap();assert_eq!((p.title.as_str(),p.n,p.count),("마무리하는 중",61,61));}
 }
 #[test]
 fn damaged_or_cancelled_extract_leaves_no_folder(){
@@ -89,4 +101,17 @@ fn damaged_or_cancelled_extract_leaves_no_folder(){
  let mut v=fs::read(&z).unwrap();let n=v.len();v[n/2]^=0x55;fs::write(&z,v).unwrap();
  assert!(extract(&l,&out,&Default::default(),&s,"",&job()).is_err());assert_eq!(fs::read_dir(&out).unwrap().count(),0);
  let j=job();j.lock().unwrap().cancel=true;assert!(extract(&l,&out,&Default::default(),&s,"",&j).is_err());assert_eq!(fs::read_dir(&out).unwrap().count(),0);
+}
+/// 60개를 덮어쓰다 하나가 막히면, 이미 바꾼 파일까지 모두 예전 내용으로 돌아온다.
+#[test]
+fn failed_overwrite_restores_every_old_file(){
+ use std::os::windows::fs::OpenOptionsExt;
+ let t=tempfile::tempdir().unwrap();let (_,l,s)=sample(t.path());let s=Settings{collision:2,..s};let out=t.path().join("곳");let at=|i:usize|out.join(format!("묶음/하위{}/깊이/{i}.txt",i%5));
+ for i in 0..60{put(&at(i),format!("예전 {i}").as_bytes());}
+ let held=fs::OpenOptions::new().read(true).share_mode(1).open(at(37)).unwrap();
+ let r=extract(&l,&out,&Default::default(),&s,"",&job());drop(held);assert!(r.is_err());
+ for i in 0..60{assert_eq!(fs::read(at(i)).unwrap(),format!("예전 {i}").as_bytes(),"{i}");}
+ // 막힌 것이 풀리면 모두 바뀌고, 예전 파일은 하나씩 백업된다.
+ extract(&l,&out,&Default::default(),&s,"",&job()).unwrap();complete(&out.join("묶음"));
+ for i in 0..60{let b=at(i).with_file_name(format!("{i}.txt.ongi-backup"));assert_eq!(fs::read(b).unwrap(),format!("예전 {i}").as_bytes());}no_temp(&out);
 }
