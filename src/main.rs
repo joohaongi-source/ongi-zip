@@ -2,13 +2,17 @@
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily, ViewportCommand};
 use std::{io::BufWriter, path::{Path, PathBuf}};
 #[allow(dead_code,unused_imports)] mod engine;
+mod flow;
 mod preview;
 mod appearance;
 #[cfg(windows)]
 mod native_text;
 mod legacy;
+mod password;
 mod shell;
 mod deploy;
+mod open_item;
+mod drag_out;
 #[cfg(debug_assertions)] mod qa;
 
 fn main() -> eframe::Result<()> {
@@ -18,6 +22,8 @@ fn main() -> eframe::Result<()> {
         PathBuf::from(args.next().expect("--screenshot requires a PNG path"))
     });
     #[cfg(debug_assertions)] if output.is_some(){qa::run();}
+    // 같은 묶음을 다른 창이 맡았으면 창을 띄우지 않고 끝낸다.
+    let Ok(mut launch) = flow::launch(std::env::args_os().skip(1).collect()) else { return Ok(()) };
     let mut options = eframe::NativeOptions::default();
     options.viewport = egui::ViewportBuilder::default()
         .with_inner_size([1200.0, 740.0]).with_min_inner_size([780.0, 490.0])
@@ -62,7 +68,9 @@ fn main() -> eframe::Result<()> {
         }
         fonts.families.insert(FontFamily::Name("ongi-bold".into()), strong);
         ctx.set_fonts(fonts);
-        Ok(Box::new(Review { screen: Default::default(), output, frames: 0,
+        let mut screen = preview::Screen::default();
+        screen.launch = launch.take();
+        Ok(Box::new(Review { screen, output, frames: 0,
             #[cfg(windows)]
             lettering: Default::default(),
         }))
@@ -78,11 +86,15 @@ struct Review {
 }
 
 impl eframe::App for Review {
+    fn raw_input_hook(&mut self, _: &egui::Context, raw: &mut egui::RawInput) {
+        self.screen.menu_input(raw);
+    }
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         #[cfg(debug_assertions)]
         let qa_mode=self.output.is_some()&&qa::ui_mode();
         #[cfg(debug_assertions)]
         if qa_mode{self.screen.inspect_frame(ctx,self.frames);}
+        self.screen.tow(ctx);
         self.screen.draw(ctx);
         #[cfg(windows)]
         self.lettering.paint(ctx);

@@ -56,6 +56,8 @@ fn update(path:&Path,old:&Settings,new:&Settings)->Result<()>{
  let label=if FLAGS[i]=="--new"{NAMES[i].to_owned()}else{format!("ONGI ZIP · {}",NAMES[i])};
  v.set_value("",&label)?;
  v.set_value("Icon",&format!("\"{exe}\",0"))?;
+ // 16개 이상 골라도 압축과 바로 풀기 항목이 사라지지 않게 한다.
+ if !matches!(FLAGS[i],"--choose"|"--test"){v.set_value("MultiSelectModel",&"Player")?;}
  }
  }}
  // 파일 연결 변경 알림에는 경로 인수를 전달하지 않는다.
@@ -72,9 +74,9 @@ pub fn installed_menu(path:&Path,enabled:bool,removing:bool)->Result<()>{
     serde_json::from_slice(&std::fs::read(&file)?)?
  }else{Settings::default()};
  let original=cfg.clone();
- // 기존 사용자 선택을 보존하고 처음 설치할 때 자주 쓰는 명령만 표시한다.
+ // 기존 사용자 선택을 보존하고 처음 설치할 때는 지정 폴더에 풀기를 뺀 모든 항목을 표시한다.
  if enabled && (!file.exists()||!cfg.context.contains(&true)){
-    cfg.context=[true,false,true,false,true,true,false,false];
+    cfg.context=[true,true,true,false,true,true,true,true];
  }
  let mut before=cfg.clone();
  before.shell=!enabled;

@@ -51,6 +51,10 @@ fn installation_menu_roundtrip()->Result<()> {
        ensure!(command(t,i)?.get_value::<String,_>("")?==format!("\"{}\" {flag} \"%1\"",program.display()));
     }
     ensure!(command("*",0).is_err() && command("Directory",2).is_err());
+    // Windows 11 하위 메뉴(installer/Menu.cpp)는 아래 위치로 체크 상태를 읽는다.
+    ensure!((4..=6).all(|i|command("*",i).is_ok()) && [0,1,2,7].iter().all(|&i|command("SystemFileAssociations\\.zip",i).is_ok()));
+    ensure!(command("SystemFileAssociations\\.zip",3).is_err());
+    ensure!(reg.open_subkey("*\\shell\\ONGIZip5")?.get_value::<String,_>("MultiSelectModel")?=="Player");
     let file=root.join("보관 문서.txt");
     fs::write(&file,b"keep")?;
     crate::shell::installed_menu(&program,false,true)?;

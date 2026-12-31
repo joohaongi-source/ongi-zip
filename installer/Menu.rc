@@ -1,0 +1,10 @@
+// Submenu icons. IDs are 101 + Kind in Menu.cpp. 109 (open) uses the program icon.
+101 ICON "icons/zip.ico"
+102 ICON "icons/7z.ico"
+103 ICON "icons/each.ico"
+104 ICON "icons/setup.ico"
+105 ICON "icons/here.ico"
+106 ICON "icons/auto.ico"
+107 ICON "icons/named.ico"
+108 ICON "icons/choose.ico"
+110 ICON "icons/test.ico"

@@ -7,11 +7,11 @@ Free for personal, commercial, educational, and public-sector use — with **no 
 
 ---
 
-## Download (v0.2.1)
+## Download (v0.3.0)
 
 Download from the **[Latest Release](https://github.com/joohaongi-source/ongi-zip/releases/latest)**:
 
-- **`ONGI.ZIP.Setup.0.2.1.exe`** — Standard Windows installer
+- **`ONGI.ZIP.Setup.0.3.0.exe`** — Standard Windows installer
   - Default install path: `C:\Program Files\ONGI\ONGI ZIP`
   - Includes a **folder selection step** (`[Browse]`) so you can install anywhere you prefer
   - Optional Desktop shortcut & Windows Explorer right-click menu registration
@@ -27,8 +27,19 @@ Download from the **[Latest Release](https://github.com/joohaongi-source/ongi-zi
 - **Smart Auto-Extract**: Automatically creates a subfolder when an archive has multiple top-level items so your folder stays clean.
 - **Built-in Image Preview & Encoding Switch**: Preview images directly inside archives without extracting; switch filename encoding (`F5`) to fix garbled Korean/CJK filenames cleanly.
 - **AES-256 Encryption & Integrity Test**: Create password-protected `ZIP`/`7Z` archives and test archive integrity with `Ctrl+T`.
-- **Explorer Right-Click Integration**: Compress or extract directly from Windows Explorer (`Extract Here`, `Extract to Folder`, `Compress with ONGI ZIP`).
+- **Explorer Right-Click Integration**: Compress, extract, or test from the `ONGI ZIP >` submenu in one click.
+- **Drag-Out Extraction & Double-Click Open**: Drag files from an archive to the desktop or a folder, or open documents and images without extracting.
 - **Numeric Split & Join (`.001`)**: Split large archives by MiB and recombine with SHA-256 verification.
+
+---
+
+## What's New in v0.3.0 (2026-12-31)
+
+- Drag-out extraction, double-click open, and an `ONGI ZIP >` Explorer submenu.
+- One-click compress and extract from Explorer, and faster handling of archives with many files.
+- Asks again after a wrong password; duplicate and non-working menu items removed.
+
+Full notes (Korean): [CHANGELOG.md](./CHANGELOG.md)
 
 ---
 

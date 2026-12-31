@@ -34,10 +34,17 @@ $center.Alignment=[Drawing.StringAlignment]::Center
 $g.DrawString('ONGI ZIP',$font,[Drawing.Brushes]::MidnightBlue,[Drawing.PointF]::new(96,164),$center)
 $canvas.Save((Join-Path (Resolve-Path $stage).Path 'panel.bmp'),[Drawing.Imaging.ImageFormat]::Bmp)
 foreach($item in $g,$font,$ico,$center,$dots,$canvas){$item.Dispose()}
+# 설치 스크립트가 찾는 파일을 한 폴더에 모은다. DLL과 패키지는 Menu.ps1이 먼저 만든다.
+if(!(Test-Path "$stage\OngiZipMenu.dll")){throw 'installer\Menu.ps1을 먼저 실행하세요'}
+Copy-Item 'target\release\ongi-zip.exe' "$stage\ONGI ZIP.exe" -Force
+Copy-Item 'installer\Register.ps1' "$stage\OngiZipMenu.ps1" -Force
+Copy-Item -LiteralPath 'installer\Setup.nsi','src\ongi-zip.ico','라이선스.md','보안 및 라이선스 검토서.md','사용 설명서.md','압축 형식별 지원 목록.md' -Destination $stage -Force
+New-Item -ItemType Directory -Path 'target\dist' -Force|Out-Null
 $opts=@('/V2',"/DVERSION=$version")
-if((Test-Path "$stage\OngiZipMenu.msix") -and (Test-Path "$stage\OngiZipMenu.dll")){$opts+='/DMENU_PACKAGE=1'}
+# 서명된 패키지만 넣는다. 서명이 없으면 등록할 수 없다.
+if((Test-Path "$stage\OngiZipMenu.msix") -and (Get-AuthenticodeSignature "$stage\OngiZipMenu.msix").SignerCertificate){$opts+='/DMENU_PACKAGE=1'}
 if($TestBuild){$opts+="/DQA=$((Resolve-Path $stage).Path)\설치검증"}
-& $nsis @opts 'installer\Setup.nsi'
+& $nsis @opts "$stage\Setup.nsi"
 if($LASTEXITCODE){throw '설치본 컴파일 실패'}
 if(!$TestBuild){
  Copy-Item 'target\release\ongi-zip.exe' "$out\ONGI-ZIP-Work.exe" -Force

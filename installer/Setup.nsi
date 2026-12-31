@@ -6,9 +6,21 @@ ManifestDPIAware true
 !include "LogicLib.nsh"
 !include "Sections.nsh"
 !include "FileFunc.nsh"
+!include "WinVer.nsh"
+
+; 탐색기가 쓰는 중인 메뉴 DLL은 지울 수 없으므로 이름을 바꿔 두고 다음 재시작 때 정리한다.
+!macro ReleaseMenuDll
+  Delete "$INSTDIR\OngiZipMenu.dll"
+  ${If} ${FileExists} "$INSTDIR\OngiZipMenu.dll"
+    GetTempFileName $1 "$INSTDIR"
+    Delete "$1"
+    Rename "$INSTDIR\OngiZipMenu.dll" "$1"
+    Delete /REBOOTOK "$1"
+  ${EndIf}
+!macroend
 
 !define APP_NAME "ONGI ZIP"
-!define APP_VERSION "0.2.1"
+!define APP_VERSION "0.3.0"
 !define MAIN_EXE "ONGI ZIP.exe"
 !define ARP_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\ONGI ZIP"
 
@@ -46,7 +58,10 @@ VIAddVersionKey "LegalCopyright" "ONGI"
 
 !define MUI_FINISHPAGE_TITLE "설치를 마쳤습니다"
 !define MUI_FINISHPAGE_TEXT "시작 메뉴에서 ONGI ZIP을 열 수 있습니다.$\r$\n$\r$\n탐색기 메뉴는 환경설정(F5)에서 변경할 수 있습니다."
-!define MUI_FINISHPAGE_RUN "$INSTDIR\${MAIN_EXE}"
+; 설치 프로그램은 관리자 권한이라 탐색기를 거쳐 보통 권한으로 연다. 그래야 끌어 놓기가 막히지 않는다.
+!define MUI_FINISHPAGE_RUN "$WINDIR\explorer.exe"
+!define MUI_FINISHPAGE_RUN_PARAMETERS "$\"$INSTDIR\${MAIN_EXE}$\""
+!define MUI_FINISHPAGE_RUN_TEXT "ONGI ZIP 실행하기"
 !insertmacro MUI_PAGE_FINISH
 
 !define MUI_UNCONFIRMPAGE_TEXT_TOP "온기집과 바로가기, 탐색기 메뉴를 제거합니다. 개인 설정과 직접 만든 파일은 유지됩니다."
@@ -70,7 +85,9 @@ Section "온기집 · 시작 메뉴" SecApp
   SetOutPath "$INSTDIR"
 
   File "ONGI ZIP.exe"
+  !insertmacro ReleaseMenuDll
   File "OngiZipMenu.dll"
+  File "OngiZipMenu.ps1"
   File "inventory.tsv"
   File "NOTICE.txt"
   File "라이선스.md"
@@ -103,6 +120,19 @@ SectionEnd
 
 Section "탐색기 우클릭 메뉴 등록" SecShell
   ExecWait '"$INSTDIR\${MAIN_EXE}" --ongi-register' $0
+  ; Windows 11 첫 메뉴. 등록하지 못해도 설치를 계속하며 '추가 옵션 표시' 메뉴는 그대로 쓸 수 있다.
+  ; 패키지가 없어도 실행한다. 이미 등록된 PC에서 예전 메뉴 DLL을 놓게 해 새 메뉴가 바로 보인다.
+  ${If} ${AtLeastBuild} 22000
+    !ifdef MENU_PACKAGE
+    SetOutPath "$INSTDIR"
+    File "OngiZipMenu.msix"
+    !endif
+    nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\OngiZipMenu.ps1" -NoRestart'
+    Pop $0
+    ${If} $0 != 0
+      DetailPrint "Windows 11 첫 메뉴는 등록하지 못했습니다. '추가 옵션 표시'의 메뉴를 사용할 수 있습니다."
+    ${EndIf}
+  ${EndIf}
 SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
@@ -120,7 +150,13 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\ONGI\ONGI ZIP.lnk"
   RMDir "$SMPROGRAMS\ONGI"
   Delete "$DESKTOP\ONGI ZIP.lnk"
-  Delete "$INSTDIR\OngiZipMenu.dll"
+  ${If} ${FileExists} "$INSTDIR\OngiZipMenu.ps1"
+    nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\OngiZipMenu.ps1" -Remove -NoRestart'
+    Pop $0
+  ${EndIf}
+  !insertmacro ReleaseMenuDll
+  Delete "$INSTDIR\OngiZipMenu.ps1"
+  Delete "$INSTDIR\OngiZipMenu.msix"
   Delete "$INSTDIR\사용 설명서.md"
   Delete "$INSTDIR\라이선스.md"
   Delete "$INSTDIR\압축 형식별 지원 목록.md"

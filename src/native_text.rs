@@ -71,7 +71,9 @@ impl Lettering {
           let px=(font.size*scale).round() as i32;
           if !(10..=48).contains(&px)||font.family==FontFamily::Monospace{return}
           let heavy=matches!(&font.family,FontFamily::Name(n) if n.as_ref()=="ongi-bold");
-          let mut color=t.override_text_color.unwrap_or(format.color);
+          // 쓸 수 없는 항목은 egui가 글자 꼭짓점 색만 흐리게 하므로 원래 색이 아닌 그 색을 따른다.
+          let drawn=t.galley.rows.iter().flat_map(|r|r.visuals.mesh.vertices.first()).next().map(|v|v.color);
+          let mut color=t.override_text_color.or(drawn).unwrap_or(format.color);
           if color==Color32::PLACEHOLDER{color=t.fallback_color;}
           color=color.gamma_multiply(t.opacity_factor);
           let mut mesh=Mesh::with_texture(tex);
