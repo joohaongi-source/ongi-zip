@@ -94,6 +94,8 @@ fn main() -> eframe::Result<()> {
         Ok(Box::new(Review { screen, output, frames: 0,
             #[cfg(windows)]
             lettering: Default::default(),
+            #[cfg(windows)]
+            caption: None,
         }))
     }));
     reveal();
@@ -112,22 +114,43 @@ fn main() -> eframe::Result<()> {
 struct Review {
     #[cfg(windows)]
     lettering: native_text::Lettering,
+    /// 마지막으로 제목 줄에 칠한 색.
+    #[cfg(windows)]
+    caption: Option<egui::Color32>,
     screen: preview::Screen,
     output: Option<PathBuf>,
     frames: u32,
+}
+
+/// 제목 줄을 화면 위쪽과 같은 색으로 맞춘다. Windows 11에만 있는 기능이라, 안 되는 곳에서는 원래 색이 남는다.
+#[cfg(windows)]
+fn caption(frame: &eframe::Frame, color: egui::Color32, last: &mut Option<egui::Color32>) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR};
+    if last.replace(color) == Some(color) { return }
+    let Ok(handle) = frame.window_handle() else { return };
+    let RawWindowHandle::Win32(h) = handle.as_raw() else { return };
+    let text = 0x00ff_ffffu32;
+    let back = u32::from_le_bytes([color.r(), color.g(), color.b(), 0]);
+    for (what, value) in [(DWMWA_CAPTION_COLOR, back), (DWMWA_TEXT_COLOR, text)] {
+        // SAFETY: 이 프로그램이 띄운 창에 4바이트 색 값 하나만 넘긴다.
+        unsafe { DwmSetWindowAttribute(h.hwnd.get() as _, what as u32, (&value as *const u32).cast(), 4); }
+    }
 }
 
 impl eframe::App for Review {
     fn raw_input_hook(&mut self, _: &egui::Context, raw: &mut egui::RawInput) {
         self.screen.menu_input(raw);
     }
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         #[cfg(debug_assertions)]
         let qa_mode=self.output.is_some()&&qa::ui_mode();
         #[cfg(debug_assertions)]
         if qa_mode{self.screen.inspect_frame(ctx,self.frames);}
         self.screen.tow(ctx);
         self.screen.draw(ctx);
+        #[cfg(windows)]
+        caption(_frame, self.screen.caption(ctx), &mut self.caption);
         #[cfg(windows)]
         self.lettering.paint(ctx);
         if let Some(path) = &self.output {
