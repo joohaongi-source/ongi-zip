@@ -8,14 +8,16 @@ ManifestDPIAware true
 !include "FileFunc.nsh"
 !include "WinVer.nsh"
 
-; 탐색기가 쓰는 중인 메뉴 DLL은 지울 수 없으므로 이름을 바꿔 두고 다음 재시작 때 정리한다.
-!macro ReleaseMenuDll
-  Delete "$INSTDIR\OngiZipMenu.dll"
-  ${If} ${FileExists} "$INSTDIR\OngiZipMenu.dll"
+; 쓰는 중인 파일(탐색기가 읽은 메뉴 DLL, 켜져 있는 프로그램)은 지우거나 덮어쓸 수 없으므로 이름을 바꿔 두고 다음 재시작 때 정리한다.
+!macro Release FILE
+  Delete "$INSTDIR\${FILE}"
+  ${If} ${FileExists} "$INSTDIR\${FILE}"
     GetTempFileName $1 "$INSTDIR"
     Delete "$1"
-    Rename "$INSTDIR\OngiZipMenu.dll" "$1"
+    Rename "$INSTDIR\${FILE}" "$1"
     Delete /REBOOTOK "$1"
+    ; 남은 것은 쓰지 않는 예전 파일뿐이라, 지금 다시 시작하자고 묻지 않는다.
+    SetRebootFlag false
   ${EndIf}
 !macroend
 
@@ -45,7 +47,7 @@ VIAddVersionKey "LegalCopyright" "ONGI"
 !define MUI_ABORTWARNING
 
 !define MUI_WELCOMEPAGE_TITLE "온기집 설치"
-!define MUI_WELCOMEPAGE_TEXT "ONGI ZIP ${APP_VERSION}을 설치합니다.$\r$\n$\r$\n기본 설치 위치는 C:\Program Files\ONGI\ONGI ZIP이며, 다음 단계에서 원하는 폴더로 변경할 수 있습니다.$\r$\n$\r$\n실행 중인 온기집을 먼저 닫고 진행해 주세요. 업데이트해도 개인 설정과 파일은 유지됩니다."
+!define MUI_WELCOMEPAGE_TEXT "ONGI ZIP ${APP_VERSION}을 설치합니다.$\r$\n$\r$\n기본 설치 위치는 C:\Program Files\ONGI\ONGI ZIP이며, 다음 단계에서 원하는 폴더로 변경할 수 있습니다.$\r$\n$\r$\n온기집이 켜져 있어도 설치할 수 있습니다. 설치한 뒤 켜져 있던 창을 닫고 다시 열면 새 버전이 나옵니다. 업데이트해도 개인 설정과 파일은 유지됩니다."
 !insertmacro MUI_PAGE_WELCOME
 
 !define MUI_DIRECTORYPAGE_TEXT_TOP "설치할 폴더를 확인하거나 [찾아보기] 버튼을 눌러 원하는 폴더로 변경하세요."
@@ -84,8 +86,9 @@ Section "온기집 · 시작 메뉴" SecApp
   SetShellVarContext all
   SetOutPath "$INSTDIR"
 
+  !insertmacro Release "${MAIN_EXE}"
   File "ONGI ZIP.exe"
-  !insertmacro ReleaseMenuDll
+  !insertmacro Release "OngiZipMenu.dll"
   File "OngiZipMenu.dll"
   File "OngiZipMenu.ps1"
   File "inventory.tsv"
@@ -145,7 +148,7 @@ Section "Uninstall"
   SetShellVarContext all
   IfFileExists "$INSTDIR\${MAIN_EXE}" 0 links
   ExecWait '"$INSTDIR\${MAIN_EXE}" --ongi-unregister' $0
-  Delete "$INSTDIR\${MAIN_EXE}"
+  !insertmacro Release "${MAIN_EXE}"
   links:
   Delete "$SMPROGRAMS\ONGI\ONGI ZIP.lnk"
   RMDir "$SMPROGRAMS\ONGI"
@@ -154,7 +157,7 @@ Section "Uninstall"
     nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\OngiZipMenu.ps1" -Remove -NoRestart'
     Pop $0
   ${EndIf}
-  !insertmacro ReleaseMenuDll
+  !insertmacro Release "OngiZipMenu.dll"
   Delete "$INSTDIR\OngiZipMenu.ps1"
   Delete "$INSTDIR\OngiZipMenu.msix"
   Delete "$INSTDIR\사용 설명서.md"
