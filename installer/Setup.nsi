@@ -20,7 +20,7 @@ ManifestDPIAware true
 !macroend
 
 !define APP_NAME "ONGI ZIP"
-!define APP_VERSION "0.4.1"
+!define APP_VERSION "0.5.0"
 !define MAIN_EXE "ONGI ZIP.exe"
 !define ARP_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\ONGI ZIP"
 
