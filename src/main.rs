@@ -53,7 +53,18 @@ fn main() -> eframe::Result<()> {
             builder.with_activate_ignoring_other_apps(false);
         })); }
     }
-    let result = eframe::run_native("ONGI ZIP  ·  온기집", options, Box::new(move |cc| {
+    let mut screen = preview::Screen::default();
+    screen.launch = launch.take();
+    screen.small = small;
+    let early = if output.is_none() { screen.head_start() } else { None };
+    // 창은 닫혔거나 뜨지 않았고, 탐색기에서 결과를 골라 주는 일만 잠깐 기다린다.
+    let reveal = || reveal::finish(std::time::Duration::from_millis(1500));
+    if screen.over() { reveal(); return Ok(()) }
+    let over = std::rc::Rc::new(std::cell::Cell::new(false));
+    let told = over.clone();
+    let shown = eframe::run_native("ONGI ZIP  ·  온기집", options, Box::new(move |cc| {
+        // 창을 준비하는 사이에 끝났으면 빈 창을 잠깐 보여 주지 않고 바로 마친다.
+        if screen.over() { told.set(true); return Err("작업을 마쳤습니다".into()) }
         let ctx = &cc.egui_ctx;
         let mut fonts = FontDefinitions::default();
         // 한글 글꼴은 설치된 시스템 글꼴을 읽어 사용하며 별도로 배포하지 않습니다.
@@ -80,17 +91,22 @@ fn main() -> eframe::Result<()> {
         }
         fonts.families.insert(FontFamily::Name("ongi-bold".into()), strong);
         ctx.set_fonts(fonts);
-        let mut screen = preview::Screen::default();
-        screen.launch = launch.take();
-        screen.small = small;
         Ok(Box::new(Review { screen, output, frames: 0,
             #[cfg(windows)]
             lettering: Default::default(),
         }))
     }));
-    // 창은 이미 닫혔고, 탐색기에서 결과를 골라 주는 일만 잠깐 기다린다.
-    reveal::finish(std::time::Duration::from_millis(1500));
-    result
+    reveal();
+    if over.get() { return Ok(()) }
+    if let (Err(_), Some(job)) = (&shown, early) {
+        // 창을 띄우지 못했으면 먼저 시작한 작업을 취소하고, 임시 파일을 치울 시간을 준다.
+        job.lock().unwrap().cancel = true;
+        for _ in 0..500 {
+            if std::sync::Arc::strong_count(&job) == 1 { break }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    shown
 }
 
 struct Review {

@@ -74,6 +74,8 @@ pub fn digest(path:&Path,j:&Job)->Result<String>{let f=File::open(path)?;stage(j
 // ── 파일이 많을 때 동시에 처리하는 도우미 ──
 // 이 크기 이하만 여러 개를 함께 처리하고, 큰 파일은 기존처럼 하나씩 처리합니다.
 const SMALL:u64=1<<20;
+/// 계산이 대부분인 조각 작업은 파일을 많이 여는 작업보다 스레드를 더 씁니다.
+fn cores(s:&Settings)->usize{if s.purpose==5{1}else{std::thread::available_parallelism().map_or(1,usize::from).clamp(1,16)}}
 fn workers(s:&Settings)->usize{if s.purpose==5{1}else{std::thread::available_parallelism().map_or(1,usize::from).clamp(1,8)}}
 // work는 여러 스레드에서 실행하고 sink는 호출한 스레드에서 항상 원래 순서대로 실행합니다.
 // batch는 스레드가 한 번에 가져가는 개수입니다.
@@ -226,39 +228,101 @@ pub fn visit(list:&List,s:&Settings,pw:&str,sel:&BTreeSet<String>,j:&Job,mut cb:
 }
 // ZIP은 항목이 서로 독립적이라 작은 파일을 여러 개 동시에 풉니다. 확인 항목은 visit와 같습니다.
 fn visit_zip<R:Send>(list:&List,s:&Settings,pw:&str,sel:&BTreeSet<String>,j:&Job,work:impl Fn(usize,&Item,&mut dyn Read)->Result<R>+Sync,mut sink:impl FnMut(usize,R)->Result<()>)->Result<()>{
- let a=zip::ZipArchive::new(Shared::new(File::open(&list.path)?)?)?;ensure!(a.len()==list.items.len(),"압축파일이 바뀌었습니다");
+ let file=Shared::new(File::open(&list.path)?)?;let a=zip::ZipArchive::new(file.clone())?;ensure!(a.len()==list.items.len(),"압축파일이 바뀌었습니다");
  let one=|&i:&usize|->Result<R>{let it=&list.items[i];let mut a=a.clone();
  let mut e=if pw.is_empty(){a.by_index(i)}else{a.by_index_decrypt(i,pw.as_bytes())}.context("ZIP 읽기 실패 · 암호와 지원 형식을 확인하세요")?;
  ensure!(clean(&filename(e.name_raw(),&e.name()?,s))?==it.name&&e.size()==it.size,"압축파일이 변경되었습니다");
- begin(j,&it.name,if it.size>SMALL{it.size}else{0});let mut rd=Meter((&mut e).take(it.size.saturating_add(1)),j);let r=work(i,it,&mut rd)?;ensure!(rd.0.limit()==1,"원본 크기 불일치: {}",it.name);j.lock().unwrap().n+=1;Ok(r)};
+ begin(j,&it.name,if it.size>=HUGE{it.size}else{0});
+ let run=|r:&mut dyn Read|->Result<R>{let mut rd=Meter(r.take(it.size.saturating_add(1)),j);let r=work(i,it,&mut rd)?;ensure!(rd.0.limit()==1,"원본 크기 불일치: {}",it.name);j.lock().unwrap().n+=1;Ok(r)};
+ if it.size>=HUGE&&workers(s)>1&&e.compression()==zip::CompressionMethod::Deflated&&!e.encrypted(){if let Some(start)=e.data_start(){
+  let job=Joined{file:&file,start,packed:e.compressed_size(),size:e.size(),crc:e.crc32(),threads:cores(s),j};
+  if job.fits()?{return std::thread::scope(|scope|{let (tx,rx)=std::sync::mpsc::sync_channel(4);scope.spawn(||{let tx=tx;job.run(&tx)});
+   let mut r=Handed{rx,now:vec![],at:0,given:0,rest:None,slow:&mut e};let r=run(&mut r);r})}
+ }}
+ run(&mut e)};
  let (small,big):(Vec<usize>,Vec<usize>)=(0..list.items.len()).filter(|&i|wanted(&list.items[i],sel)).partition(|&i|list.items[i].size<=SMALL);
- ordered(&small,workers(s),16,j,one,|&i,r|sink(i,r))?;ordered(&big,1,1,j,one,|&i,r|sink(i,r))
+ ordered(&small,workers(s),16,j,one,|&i,r|sink(i,r))?;
+ // 중간 크기는 파일 몇 개를 함께, 아주 큰 파일은 하나씩 처리하되 안에서 조각을 나눕니다.
+ let (huge,mid):(Vec<usize>,Vec<usize>)=big.into_iter().partition(|&i|list.items[i].size>=HUGE);
+ ordered(&mid,workers(s).min(4),1,j,one,|&i,r|sink(i,r))?;ordered(&huge,1,1,j,one,|&i,r|sink(i,r))
 }
+/// 이 크기부터는 파일 하나 안에서 조각을 나눠 풉니다.
+const HUGE:u64=16<<20;
+/// 온기집처럼 독립된 1MiB 조각을 이어 붙여 만든 Deflate를 동시에 풉니다.
+/// 조각 위치는 파일에 적혀 있지 않아 경계 표시(00 00 FF FF)를 찾아 미리 풀어 보고, 처음부터 빈틈없이 이어진 것만 씁니다.
+struct Joined<'a>{file:&'a Shared,start:u64,packed:u64,size:u64,crc:u32,threads:usize,j:&'a Job}
+enum Hand{Data(Vec<u8>),Slow,Done}
+struct Solved{end:u64,out:Vec<u8>,hash:crc32fast::Hasher,last:bool}
+fn marks(v:&[u8],base:u64,out:&mut Vec<u64>){let mut i=3;while i<v.len(){match v[i]{255=>{if v[i-1]==255&&v[i-2]==0&&v[i-3]==0{out.push(base+i as u64+1);i+=4}else{i+=1}}0=>i+=1,_=>i+=4}}}
+impl Joined<'_>{
+ fn read(&self,from:u64,to:u64,v:&mut Vec<u8>)->Result<()>{v.resize((to-from)as usize,0);let mut r=self.file.clone();r.seek(io::SeekFrom::Start(self.start+from))?;r.read_exact(v)?;Ok(())}
+ /// 첫 조각이 정확히 1MiB에서 끝나는지만 가볍게 봅니다. 다른 프로그램이 만든 대부분의 ZIP은 여기서 걸러집니다.
+ fn fits(&self)->Result<bool>{
+  let mut v=vec![];self.read(0,self.packed.min(PIECE+4096),&mut v)?;let mut at=vec![0];marks(&v,0,&mut at);if at.len()<2{return Ok(false)}
+  if *at.last().unwrap()<self.packed{at.push(v.len()as u64);}Ok(self.solve(&at,0)?.is_some())
+ }
+ fn solve(&self,at:&[u64],k:usize)->Result<Option<Solved>>{BENCH.with_borrow_mut(|(raw,_)|{
+  let mut z=flate2::Decompress::new(false);let mut out=Vec::with_capacity(PIECE as usize+1);
+  for w in at[k..].windows(2){if w[1]-at[k]>PIECE+(1<<16){return Ok(None)}self.read(w[0],w[1],raw)?;
+   let before=z.total_in();let Ok(state)=z.decompress_vec(raw,&mut out,flate2::FlushDecompress::Sync)else{return Ok(None)};
+   let last=matches!(state,flate2::Status::StreamEnd);let end=at[k]+z.total_in();
+   if out.len()as u64>PIECE||!last&&z.total_in()-before!=raw.len()as u64{return Ok(None)}
+   if last||out.len()as u64==PIECE{let mut hash=crc32fast::Hasher::new();hash.update(&out);return Ok(Some(Solved{end,out,hash,last}))}
+  }Ok(None)})}
+ fn run(&self,tx:&std::sync::mpsc::SyncSender<Hand>){
+  // 오류와 취소는 기존 방식으로 다시 읽을 때 같은 이유로 드러납니다.
+  let _=tx.send(match self.pieces(tx){Ok(true)=>Hand::Done,_=>Hand::Slow});
+ }
+ fn pieces(&self,tx:&std::sync::mpsc::SyncSender<Hand>)->Result<bool>{
+  const PART:u64=4<<20;let spans:Vec<u64>=(0..self.packed.div_ceil(PART)).map(|i|i*PART).collect();let mut at=vec![0];let limit=self.size.div_ceil(PIECE)as usize*2+16;
+  ordered(&spans,self.threads,1,self.j,|&p|{BENCH.with_borrow_mut(|(raw,_)|{let from=p.saturating_sub(3);self.read(from,(p+PART).min(self.packed),raw)?;let mut v=vec![];marks(raw,from,&mut v);Ok(v)})},|_,v|{at.extend(v);ensure!(at.len()<=limit,"조각이 아닙니다");Ok(())})?;
+  if at.last()!=Some(&self.packed){at.push(self.packed);}
+  let order:Vec<usize>=(0..at.len()-1).collect();let (mut next,mut total,mut last)=(0,0,false);let mut all=crc32fast::Hasher::new();
+  ordered(&order,self.threads,1,self.j,|&k|self.solve(&at,k),|&k,v|{
+   // 자료 안에 우연히 들어 있던 표시에서 시작한 결과는 버립니다.
+   if last||at[k]!=next{return Ok(())}let v=v.context("조각이 아닙니다")?;
+   next=v.end;total+=v.out.len()as u64;last=v.last;all.combine(&v.hash);ensure!(total<=self.size,"조각이 아닙니다");
+   // 마지막 묶음은 전체 CRC까지 맞은 뒤에만 넘깁니다.
+   if last{ensure!(total==self.size&&next==self.packed&&all.clone().finalize()==self.crc,"조각이 아닙니다");}
+   tx.send(Hand::Data(v.out)).map_err(|_|anyhow!("받는 쪽이 멈췄습니다"))})?;Ok(last)
+ }
+}
+/// 동시에 푼 조각을 차례로 내주고, 조각이 아니면 남은 부분을 기존 방식으로 이어서 읽습니다.
+struct Handed<'a>{rx:std::sync::mpsc::Receiver<Hand>,now:Vec<u8>,at:usize,given:u64,rest:Option<bool>,slow:&'a mut dyn Read}
+impl Read for Handed<'_>{fn read(&mut self,b:&mut[u8])->io::Result<usize>{
+ loop{match self.rest{Some(true)=>return Ok(0),Some(false)=>return self.slow.read(b),None=>()}
+  if self.at<self.now.len(){let n=b.len().min(self.now.len()-self.at);b[..n].copy_from_slice(&self.now[self.at..self.at+n]);self.at+=n;self.given+=n as u64;return Ok(n)}
+  match self.rx.recv(){Ok(Hand::Data(v))=>{self.now=v;self.at=0;}Ok(Hand::Done)=>self.rest=Some(true),
+   _=>{if io::copy(&mut (&mut *self.slow).take(self.given),&mut io::sink())?!=self.given{return Err(io::ErrorKind::UnexpectedEof.into())}self.rest=Some(false);}}}
+}}
 pub fn verify(list:&List,s:&Settings,pw:&str,j:&Job)->Result<()>{verify_with(list,s,pw,j,&Default::default())}
 /// 저장된 조각을 다시 읽어 풀고 확인합니다. 조각이 빈틈없이 이어지고 끝 표시가 맞으면 전체를 한 줄기로 푼 것과 같습니다.
-fn check_pieces(file:&Shared,start:u64,size:u64,v:&[Piece],s:&Settings,j:&Job)->Result<u32>{
- let mut at=start;let spots:Vec<(usize,u64)>=v.iter().enumerate().map(|(i,p)|{let o=at;at+=p.len as u64;(i,o)}).collect();
+struct Check<'a>{it:&'a Item,start:u64,crc:u32,stored:bool,pieces:&'a [Piece]}
+fn check_pieces(file:&Shared,list:&[Check],s:&Settings,j:&Job)->Result<()>{
+ let mut spots=vec![];for (k,c) in list.iter().enumerate(){let mut at=c.start;for (i,p) in c.pieces.iter().enumerate(){spots.push((k,i,at));at+=p.len as u64;}}
  let mut all=crc32fast::Hasher::new();
- ordered(&spots,workers(s),1,j,|&(i,at)|{let n=piece_size(size,i);BENCH.with_borrow_mut(|(raw,_)|{raw.resize(v[i].len as usize,0);let mut r=file.clone();r.seek(io::SeekFrom::Start(at))?;r.read_exact(raw)?;
-  let mut z=flate2::Decompress::new(false);let mut out=Vec::with_capacity(n+1);
-  let end=z.decompress_vec(raw,&mut out,flate2::FlushDecompress::Sync)?;
-  let mut h=crc32fast::Hasher::new();h.update(&out);ensure!(!matches!(end,flate2::Status::StreamEnd)&&out.len()==n&&z.total_in()==raw.len()as u64&&h.clone().finalize()==v[i].crc,"결과 검사 실패 · checksum");Ok(h)})},
-  |&(i,_),h|{all.combine(&h);advance(j,piece_size(size,i));Ok(())})?;
- let mut tail=[0;2];let mut r=file.clone();r.seek(io::SeekFrom::Start(at))?;r.read_exact(&mut tail)?;ensure!(tail==[3,0],"결과 검사 실패 · checksum");Ok(all.finalize())
+ ordered(&spots,cores(s),1,j,|&(k,i,at)|{let (c,p)=(&list[k],list[k].pieces[i]);let n=piece_size(c.it.size,i);BENCH.with_borrow_mut(|(raw,_)|{raw.resize(p.len as usize,0);let mut r=file.clone();r.seek(io::SeekFrom::Start(at))?;r.read_exact(raw)?;let mut h=crc32fast::Hasher::new();
+  let good=if c.stored{h.update(raw);raw.len()==n}else{let mut z=flate2::Decompress::new(false);let mut out=Vec::with_capacity(n+1);let end=z.decompress_vec(raw,&mut out,flate2::FlushDecompress::Sync)?;h.update(&out);
+   !matches!(end,flate2::Status::StreamEnd)&&out.len()==n&&z.total_in()==raw.len()as u64};
+  ensure!(good&&h.clone().finalize()==p.crc,"결과 검사 실패 · checksum");Ok(h)})},
+ |&(k,i,at),h|{let c=&list[k];if i==0{begin(j,&c.it.name,c.it.size);}all.combine(&h);advance(j,piece_size(c.it.size,i));
+  if i+1==c.pieces.len(){if !c.stored{let mut tail=[0;2];let mut r=file.clone();r.seek(io::SeekFrom::Start(at+c.pieces[i].len as u64))?;r.read_exact(&mut tail)?;ensure!(tail==[3,0],"결과 검사 실패 · checksum");}
+   ensure!(std::mem::take(&mut all).finalize()==c.crc,"결과 검사 실패 · checksum");j.lock().unwrap().n+=1;}Ok(())})
 }
 fn verify_with(list:&List,s:&Settings,pw:&str,j:&Job,pieces:&Pieces)->Result<()>{
  ensure!(list.total<=s.limit<<30,"검사 용량 제한 초과");stage(j,"무결성 검사",list.total,list.items.len());
  if is_zip(&kind(&list.path)){
  let mut rest=BTreeSet::new();
  if !pieces.is_empty(){let file=Shared::new(File::open(&list.path)?)?;let mut a=zip::ZipArchive::new(file.clone())?;ensure!(a.len()==list.items.len(),"압축파일이 바뀌었습니다");
+  let mut checks=vec![];
   for (i,it) in list.items.iter().enumerate(){
-   if let Some(v)=pieces.get(&it.name){let (start,crc)={let e=a.by_index_raw(i)?;
+   if let Some(v)=pieces.get(&it.name){let e=a.by_index_raw(i)?;let stored=e.compression()==zip::CompressionMethod::Stored;
     // 저장 방식으로 바뀐 항목 등은 아래의 일반 검사로 넘깁니다.
-    let whole=e.compression()==zip::CompressionMethod::Deflated&&!e.encrypted()&&e.size()==it.size&&v.len()as u64==it.size.div_ceil(PIECE)&&e.compressed_size()==v.iter().map(|p|p.len as u64).sum::<u64>()+2;
-    (e.data_start().filter(|_|whole),e.crc32())};
-    if let Some(start)=start{begin(j,&it.name,it.size);ensure!(check_pieces(&file,start,it.size,v,s,j)?==crc,"결과 검사 실패 · checksum");j.lock().unwrap().n+=1;continue}}
+    let whole=(stored||e.compression()==zip::CompressionMethod::Deflated)&&!e.encrypted()&&e.size()==it.size&&v.len()as u64==it.size.div_ceil(PIECE)&&e.compressed_size()==v.iter().map(|p|p.len as u64).sum::<u64>()+if stored{0}else{2};
+    if let Some(start)=e.data_start().filter(|_|whole){checks.push(Check{it,start,crc:e.crc32(),stored,pieces:v});continue}}
    // 폴더를 넣으면 그 안의 파일까지 다시 고르게 되고, 폴더에는 검사할 내용이 없습니다.
    if it.dir{j.lock().unwrap().n+=1;}else{rest.insert(it.name.clone());}}
+  check_pieces(&file,&checks,s,j)?;
   if rest.is_empty(){return Ok(())}}
  return visit_zip(list,s,pw,&rest,j,|_,_,r|{io::copy(r,&mut io::sink())?;Ok(())},|_,_|Ok(()))}
  visit(list,s,pw,&Default::default(),j,|_,r|{io::copy(r,&mut io::sink())?;Ok(())})
@@ -383,20 +447,22 @@ fn tar_pack<W:Write>(out:W,src:&[Source],s:&Settings,j:&Job)->Result<W>{
  let mut h=tar::Header::new_gnu();h.set_metadata(&fs::metadata(&x.path)?);h.set_size(x.size);h.set_cksum();a.append_data(&mut h,&x.name,open_src(x,j)?)?;}
  j.lock().unwrap().n+=1;Ok(())})?;Ok(a.into_inner()?)
 }
-fn zip_one<W:Write+Seek>(a:&mut zip::ZipWriter<W>,x:&Source,s:&Settings,pw:&str,j:&Job)->Result<Option<Vec<Piece>>>{
- use zip::write::SimpleFileOptions;let mut pieces=None;checkpoint(j)?;let data=load(x,j)?;
- let mut o=SimpleFileOptions::default().large_file(x.size>=0xffff_ffff-65536);
- let m=match &data{Some((m,_))=>m.clone(),None=>fs::metadata(&x.path)?};
+fn zip_options<'a>(m:&fs::Metadata,size:u64,lev:i64,pw:&'a str)->zip::write::FileOptions<'a,'static,()>{
+ let mut o=zip::write::SimpleFileOptions::default().large_file(size>=0xffff_ffff-65536);
  if let Ok(t)=m.modified(){let t=time::OffsetDateTime::from(t);if let Ok(dt)=zip::DateTime::from_date_and_time(t.year() as u16,t.month() as u8,t.day(),t.hour(),t.minute(),t.second()){o=o.last_modified_time(dt)}}
- if x.dir{a.add_directory(&x.name,o)?;}else{
- let mut lev=s.strength();if lev>0&&s.smart&&(match &data{Some((_,v))=>low_gain_in(io::Cursor::new(v),x.size)?,None=>low_gain(x)?}){lev=0;}
- if lev==0{o=o.compression_method(zip::CompressionMethod::Stored)}else{o=o.compression_method(zip::CompressionMethod::Deflated).compression_level(Some(lev));}
- if !pw.is_empty(){o=o.with_aes_encryption(zip::AesMode::Aes256,pw);}
- a.start_file(&x.name,o)?;
- if let Some((_,v))=&data{a.write_all(v)?;advance(j,v.len());}
- // 암호 ZIP과 Zopfli(초고압축)는 라이브러리가 한 줄기로 처리해야 해서 기존 방식을 씁니다.
- else if (1..=9).contains(&lev)&&pw.is_empty(){pieces=Some(zip_pieces(a,x,lev as u32,s,j)?);}else{let n=io::copy(&mut open_src(x,j)?,a)?;ensure!(n==x.size,"압축 중 파일 변경");}}
- j.lock().unwrap().n+=1;Ok(pieces)
+ o=if lev==0{o.compression_method(zip::CompressionMethod::Stored)}else{o.compression_method(zip::CompressionMethod::Deflated).compression_level(Some(lev))};
+ if pw.is_empty(){o}else{o.with_aes_encryption(zip::AesMode::Aes256,pw)}
+}
+/// 이미 압축된 파일처럼 줄지 않는 자료는 0(그대로 저장)입니다.
+fn zip_level(x:&Source,data:Option<&[u8]>,s:&Settings)->Result<i64>{
+ let lev=s.strength();Ok(if lev>0&&s.smart&&(match data{Some(v)=>low_gain_in(io::Cursor::new(v),x.size)?,None=>low_gain(x)?}){0}else{lev})
+}
+fn zip_one<W:Write+Seek>(a:&mut zip::ZipWriter<W>,x:&Source,s:&Settings,pw:&str,j:&Job)->Result<()>{
+ checkpoint(j)?;let data=load(x,j)?;let m=match &data{Some((m,_))=>m.clone(),None=>fs::metadata(&x.path)?};
+ if x.dir{a.add_directory(&x.name,zip_options(&m,0,1,""))?;}else{
+ let lev=zip_level(x,data.as_ref().map(|d|d.1.as_slice()),s)?;a.start_file(&x.name,zip_options(&m,x.size,lev,pw))?;
+ if let Some((_,v))=&data{a.write_all(v)?;advance(j,v.len());}else{let n=io::copy(&mut open_src(x,j)?,a)?;ensure!(n==x.size,"압축 중 파일 변경");}}
+ j.lock().unwrap().n+=1;Ok(())
 }
 // ── 큰 파일 하나를 조각으로 나눠 동시에 압축 ──
 // 조각마다 앞 조각을 참조하지 않고 바이트 경계에서 끝나므로, 이어 붙이면 표준 Deflate 한 줄기가 됩니다.
@@ -405,6 +471,10 @@ const PIECE:u64=1<<20;
 #[derive(Clone,Copy)]
 struct Piece{len:u32,crc:u32}
 type Pieces=BTreeMap<String,Vec<Piece>>;
+/// 조각으로 나눠 처리하는 큰 파일. 수준 0은 그대로 저장입니다.
+struct Large<'a>{x:&'a Source,lev:u32,file:Mutex<Option<Shared>>}
+enum Unit<'a>{Group(&'a[Source]),Whole(&'a Source),Part(usize,usize)}
+enum Made{Group(io::Cursor<Vec<u8>>),Whole,Part(Vec<u8>,crc32fast::Hasher,usize)}
 fn piece_size(total:u64,i:usize)->usize{(total-i as u64*PIECE).min(PIECE)as usize}
 // 스레드마다 읽기 공간과 압축기를 한 번만 준비해 조각마다 다시 씁니다.
 type Bench=(Vec<u8>,Option<(u32,flate2::Compress)>);
@@ -416,25 +486,34 @@ fn deflate_piece(v:&[u8],lev:u32,tool:&mut Option<(u32,flate2::Compress)>)->Resu
   // 출력 공간이 남았을 때만 경계 표시까지 모두 나온 것입니다.
   if z.total_in()as usize==v.len()&&out.len()<out.capacity(){return Ok(out)}out.reserve(v.len()/2+1024);}
 }
-fn zip_pieces<W:Write+Seek>(a:&mut zip::ZipWriter<W>,x:&Source,lev:u32,s:&Settings,j:&Job)->Result<Vec<Piece>>{
- begin(j,&x.name,x.size);let f=File::open(&x.path)?;ensure!(f.metadata()?.len()==x.size,"압축 도중 파일 크기 변경");let f=Shared::new(f)?;
- let order:Vec<usize>=(0..x.size.div_ceil(PIECE)as usize).collect();let mut list=Vec::with_capacity(order.len());let mut all=crc32fast::Hasher::new();
- ordered(&order,workers(s),1,j,|&i|BENCH.with_borrow_mut(|(v,tool)|{v.resize(piece_size(x.size,i),0);let mut r=f.clone();r.seek(io::SeekFrom::Start(i as u64*PIECE))?;r.read_exact(v).context("압축 중 파일 변경")?;
-  let mut h=crc32fast::Hasher::new();h.update(v);let out=deflate_piece(v,lev,tool)?;Ok((out,h,v.len()))}),|_,(out,h,n)|{checkpoint(j)?;
-  // SAFETY: 막 시작한 암호 없는 Deflate 항목에 완성된 Deflate 조각만 차례로 씁니다. 끝 표시는 finish가 붙입니다.
-  unsafe{a.get_mut()}.context("ZIP 쓰기 오류")?.write_all(&out)?;list.push(Piece{len:out.len()as u32,crc:h.clone().finalize()});all.combine(&h);advance(j,n);Ok(())})?;
- ensure!(f.file.metadata()?.len()==x.size,"압축 중 파일 변경");
- // SAFETY: 길이와 CRC는 위에서 쓴 조각 전체를 순서대로 합친 값입니다.
- unsafe{a.set_file_metadata(x.size,all.finalize())}?;Ok(list)
+impl Large<'_>{
+ fn open(&self)->Result<Shared>{let mut g=self.file.lock().unwrap();if let Some(f)=&*g{return Ok(f.clone())}
+  let f=File::open(&self.x.path)?;ensure!(f.metadata()?.len()==self.x.size,"압축 도중 파일 크기 변경");let f=Shared::new(f)?;*g=Some(f.clone());Ok(f)}
+ fn piece(&self,i:usize)->Result<Made>{BENCH.with_borrow_mut(|(v,tool)|{let n=piece_size(self.x.size,i);v.resize(n,0);let mut r=self.open()?;r.seek(io::SeekFrom::Start(i as u64*PIECE))?;r.read_exact(v).context("압축 중 파일 변경")?;
+  let mut h=crc32fast::Hasher::new();h.update(v);let out=if self.lev==0{std::mem::take(v)}else{deflate_piece(v,self.lev,tool)?};Ok(Made::Part(out,h,n))})}
 }
 // 작은 파일 묶음을 스레드마다 따로 압축한 뒤 원래 순서대로 이어 붙입니다.
 fn zip_add<W:Write+Seek>(a:&mut zip::ZipWriter<W>,src:&[Source],s:&Settings,pw:&str,j:&Job)->Result<Pieces>{
- let mut pieces=Pieces::new();
- let mut groups=vec![];let mut left=src;
- while !left.is_empty(){let mut n=0;let mut bytes=0;while n<left.len()&&n<64&&left[n].size<=SMALL&&bytes<=4*SMALL{bytes+=left[n].size;n+=1;}let(g,rest)=left.split_at(n.max(1));groups.push(g);left=rest;}
- ordered(&groups,workers(s),1,j,|g|{if g[0].size>SMALL{return Ok(None)}
- let mut part=zip::ZipWriter::new(io::Cursor::new(vec![]));for x in *g{zip_one(&mut part,x,s,pw,j)?;}Ok(Some(part.finish()?))},
- |g,part|{checkpoint(j)?;if let Some(p)=part{a.merge_archive(zip::ZipArchive::new(p)?)?;}else if let Some(v)=zip_one(a,&g[0],s,pw,j)?{pieces.insert(g[0].name.clone(),v);}Ok(())})?;Ok(pieces)
+ // 암호 ZIP과 Zopfli(초고압축)는 라이브러리가 한 줄기로 처리해야 해서 기존 방식을 씁니다.
+ let whole=!pw.is_empty()||s.strength()>9;let big:Vec<&Source>=src.iter().filter(|x|x.size>SMALL&&!whole).collect();let mut large=vec![];
+ ordered(&big,workers(s),4,j,|x|zip_level(x,None,s),|x,lev|{large.push(Large{x,lev:lev as u32,file:Mutex::new(None)});Ok(())})?;
+ let mut units=vec![];let mut left=src;let mut k=0;
+ while !left.is_empty(){let mut n=0;let mut bytes=0;while n<left.len()&&n<64&&left[n].size<=SMALL&&bytes<=4*SMALL{bytes+=left[n].size;n+=1;}let(g,rest)=left.split_at(n.max(1));left=rest;
+  if n>0{units.push(Unit::Group(g));}else if whole{units.push(Unit::Whole(&g[0]));}else{units.extend((0..g[0].size.div_ceil(PIECE)as usize).map(|i|Unit::Part(k,i)));k+=1;}}
+ let mut pieces=Pieces::new();let mut list=vec![];let mut all=crc32fast::Hasher::new();
+ ordered(&units,if large.is_empty(){workers(s)}else{cores(s)},1,j,|u|match u{
+  Unit::Group(g)=>{let mut part=zip::ZipWriter::new(io::Cursor::new(vec![]));for x in *g{zip_one(&mut part,x,s,pw,j)?;}Ok(Made::Group(part.finish()?))}
+  Unit::Whole(_)=>Ok(Made::Whole),Unit::Part(k,i)=>large[*k].piece(*i)},
+ |u,made|{checkpoint(j)?;match (u,made){
+  (_,Made::Group(p))=>a.merge_archive(zip::ZipArchive::new(p)?)?,(Unit::Whole(x),_)=>zip_one(a,x,s,pw,j)?,
+  (Unit::Part(k,i),Made::Part(out,h,n))=>{let Large{x,lev,file}=&large[*k];
+   if *i==0{begin(j,&x.name,x.size);a.start_file(&x.name,zip_options(&fs::metadata(&x.path)?,x.size,*lev as i64,""))?;}
+   // SAFETY: 막 시작한 암호 없는 항목에 완성된 조각만 차례로 씁니다. Deflate의 끝 표시는 finish가 붙입니다.
+   unsafe{a.get_mut()}.context("ZIP 쓰기 오류")?.write_all(&out)?;list.push(Piece{len:out.len()as u32,crc:h.clone().finalize()});all.combine(&h);advance(j,n);
+   if *i+1==x.size.div_ceil(PIECE)as usize{let f=file.lock().unwrap().take().context("압축 중 파일 변경")?;ensure!(f.file.metadata()?.len()==x.size,"압축 중 파일 변경");
+    // SAFETY: 길이와 CRC는 위에서 쓴 조각 전체를 순서대로 합친 값입니다.
+    unsafe{a.set_file_metadata(x.size,std::mem::take(&mut all).finalize())}?;pieces.insert(x.name.clone(),std::mem::take(&mut list));j.lock().unwrap().n+=1;}}
+  _=>bail!("압축 순서 오류")}Ok(())})?;Ok(pieces)
 }
 fn seven_pack<W:Write+Seek>(out:W,src:&[Source],s:&Settings,pw:&str,j:&Job)->Result<()> {
  let mut a=sz::ArchiveWriter::new(out)?;
@@ -520,8 +599,11 @@ fn single(src:&[Source],out:&Path,s:&Settings,pw:&str,j:&Job)->Result<String>{
  if k=="zip" && s.smart && pw.is_empty() && total<=256<<20 {
   if let Some(smaller)=store_expanded(tmp.path(),j)?{tmp=smaller;}
  }
- stage(j,"마무리하는 중",0,0);tmp.as_file().sync_all()?;let packed=tmp.as_file().metadata()?.len();
- if s.verify&&total>=s.verify_mb.saturating_mul(1<<20){let list=scan(tmp.path(),s,pw,j)?;ensure!(list.total==total,"결과 크기 검증 실패");verify_with(&list,s,pw,j,&pieces)?;}
+ stage(j,"마무리하는 중",0,0);let packed=tmp.as_file().metadata()?.len();
+ // 디스크에 확실히 저장하는 일과 결과 검사를 함께 하고, 둘 다 끝난 뒤에만 완성된 이름을 붙입니다.
+ std::thread::scope(|scope|->Result<()>{let saved=scope.spawn(||tmp.as_file().sync_all());
+  if s.verify&&total>=s.verify_mb.saturating_mul(1<<20){let list=scan(tmp.path(),s,pw,j)?;ensure!(list.total==total,"결과 크기 검증 실패");verify_with(&list,s,pw,j,&pieces)?;stage(j,"마무리하는 중",0,0);}
+  saved.join().map_err(|_|anyhow!("저장 오류"))??;Ok(())})?;
  checkpoint(j)?;tmp.persist_noclobber(out)?;
  let split=String::new();
  Ok(format!("{}개 항목 · {} → {} · 절감 {}\n{}{}",src.len(),human(total),human(packed),ratio(total,packed),out.display(),split))

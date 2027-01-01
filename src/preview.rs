@@ -47,6 +47,8 @@ pub struct Screen{
  bars:Vec<Rect>,drop:Option<Rect>,holding:bool,shut:bool,
  /// 우클릭으로 실행돼 작은 작업창만 띄울 때의 작업과 마지막으로 맞춘 창 크기.
  pub small:Option<flow::Work>,fit:Vec2,home:Option<Pos2>,fresh:bool,
+ /// 창보다 먼저 시작한 작업이 끝났을 때 깨울 화면.
+ wake:Arc<std::sync::OnceLock<egui::Context>>,
 }
 fn choose(ui:&mut Ui,id:&str,value:&mut usize,labels:&[&str]){
  *value=(*value).min(labels.len()-1);
@@ -211,8 +213,8 @@ impl Screen{
  if let Some(p)=v.pop(){self.load(ctx,p,String::new());}
  }
  fn start(&mut self,ctx:&egui::Context,work:impl FnOnce(&Job)->Result<Done>+Send+'static){
- if self.task.is_some(){return}self.note.clear();let j=job();let c=j.clone();let ctx=ctx.clone();let(tx,rx)=mpsc::channel();
- std::thread::spawn(move||{let r=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||work(&c))).unwrap_or_else(|_|Err(anyhow::anyhow!("작업 처리 오류 · 원본을 확인하세요")));let _=tx.send(r);ctx.request_repaint();});
+ if self.task.is_some(){return}self.note.clear();let j=job();let c=j.clone();let ctx=ctx.clone();let wake=self.wake.clone();let(tx,rx)=mpsc::channel();
+ std::thread::spawn(move||{let r=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||work(&c))).unwrap_or_else(|_|Err(anyhow::anyhow!("작업 처리 오류 · 원본을 확인하세요")));let _=tx.send(r);wake.get().unwrap_or(&ctx).request_repaint();});
  self.task=Some(Task{rx,j,start:Instant::now(),hidden:false});
  }
  fn save(&mut self){if let Err(e)=self.cfg.save(){self.msg=format!("설정 저장 실패 · {e}");}}
@@ -804,9 +806,25 @@ self.message(ui,ctx);});if !open{self.msg.clear()}return}
  });if !shown&&!self.dlg.is_empty(){self.dismiss(ctx);}
  }
 
- pub fn draw(&mut self,ctx:&egui::Context){
+ fn prepare(&mut self){
  if !self.init{self.init=true;self.fresh=true;self.cfg=Settings::load();
  std::thread::spawn(||open_item::sweep(&open_item::home(),open_item::RECENT));}
+ }
+ /// 묻지 않고 바로 하는 우클릭 작업은 창이 준비되는 동안 미리 시작한다. 창을 띄우지 못했을 때 멈출 수 있게 작업을 돌려준다.
+ pub fn head_start(&mut self)->Option<Job>{
+ if !matches!(self.launch.as_ref()?.0.as_str(),"--zip"|"--quick"|"--7z"|"--each"|"--new"|"--here"|"--auto"|"--named")||self.small.is_none(){return None}
+ self.prepare();let ctx=egui::Context::default();let (flag,v)=self.launch.take()?;self.open_with(&ctx,&flag,v);
+ // 풀기는 목록을 읽은 다음에 시작되므로 그것까지 보고 넘긴다. 아주 작은 작업은 여기서 끝난다.
+ let start=Instant::now();while self.task.is_some()&&start.elapsed()<Duration::from_millis(60){std::thread::sleep(Duration::from_millis(1));self.poll(&ctx);}
+ self.task.as_ref().map(|t|t.j.clone())
+ }
+ /// 미리 시작한 작업이 벌써 끝났고 물을 것도 보여 줄 것도 없으면 창을 띄울 필요가 없다.
+ pub fn over(&mut self)->bool{
+ if self.small.is_none()||self.launch.is_some()||!self.init{return false}
+ self.poll(&egui::Context::default());self.task.is_none()&&self.dlg.is_empty()&&self.msg.is_empty()
+ }
+ pub fn draw(&mut self,ctx:&egui::Context){
+ self.prepare();let _=self.wake.set(ctx.clone());
  if let Some((flag,v))=self.launch.take(){self.open_with(ctx,&flag,v);}
  self.poll(ctx);
  look::style(ctx,self.colors(ctx),self.cfg.font);

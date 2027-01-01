@@ -115,3 +115,49 @@ fn failed_overwrite_restores_every_old_file(){
  extract(&l,&out,&Default::default(),&s,"",&job()).unwrap();complete(&out.join("묶음"));
  for i in 0..60{let b=at(i).with_file_name(format!("{i}.txt.ongi-backup"));assert_eq!(fs::read(b).unwrap(),format!("예전 {i}").as_bytes());}no_temp(&out);
 }
+/// 큰 항목 하나를 조각으로 풀어 보고, 끝까지 조각으로 풀렸는지 알려 준다.
+fn joined(p:&Path,j:&Job)->bool{
+ let file=Shared::new(File::open(p).unwrap()).unwrap();let mut a=zip::ZipArchive::new(file.clone()).unwrap();let e=a.by_index(0).unwrap();
+ let job=Joined{file:&file,start:e.data_start().unwrap(),packed:e.compressed_size(),size:e.size(),crc:e.crc32(),threads:4,j};
+ job.fits().unwrap()&&std::thread::scope(|s|{let (tx,rx)=std::sync::mpsc::sync_channel(4);s.spawn(move||while rx.recv().is_ok(){});job.pieces(&tx)}).is_ok_and(|x|x)
+}
+/// 조각 안에 경계 표시와 똑같은 바이트가 그대로 들어 있는 20MB 남짓한 자료.
+fn tricky()->Vec<u8>{let mut v=mixed((20<<20)+777);for i in (5000..v.len()-4).step_by(700_001){v[i..i+4].copy_from_slice(&[0,0,255,255]);}v}
+#[test]
+fn huge_file_unpacks_in_pieces(){
+ let t=tempfile::tempdir().unwrap();let (f,z,out)=(t.path().join("a.txt"),t.path().join("a.zip"),t.path().join("out"));let v=tricky();put(&f,&v);let s=Settings::default();
+ create(&[f],&z,&s,"",&job()).unwrap();assert!(joined(&z,&job()));
+ let j=job();let l=scan(&z,&s,"",&j).unwrap();extract(&l,&out,&Default::default(),&s,"",&j).unwrap();assert!(fs::read(out.join("a.txt")).unwrap()==v);verify(&l,&s,"",&job()).unwrap();
+ // 중간이 깨진 파일과 취소는 아무것도 남기지 않는다.
+ let mut bad=fs::read(&z).unwrap();let n=bad.len()/2;bad[n]^=0x55;put(&z,&bad);let out=t.path().join("bad");let l=scan(&z,&s,"",&job()).unwrap();
+ assert!(extract(&l,&out,&Default::default(),&s,"",&job()).is_err()&&!out.exists());assert!(verify(&l,&s,"",&job()).is_err());
+ let j=job();j.lock().unwrap().cancel=true;assert!(extract(&l,&out,&Default::default(),&s,"",&j).is_err()&&!out.exists());no_temp(t.path());
+}
+#[test]
+fn other_programs_huge_files_still_unpack(){
+ let t=tempfile::tempdir().unwrap();let v=tricky();let s=Settings::default();let o=zip::write::SimpleFileOptions::default();
+ // 한 줄기 Deflate, 그리고 1MiB마다 경계가 있지만 앞 내용을 참조해서 조각으로는 풀 수 없는 Deflate.
+ for linked in [false,true]{
+  let z=t.path().join(format!("{linked}.zip"));let mut w=zip::ZipWriter::new(File::create(&z).unwrap());w.start_file("a.txt",o).unwrap();
+  if linked{let mut c=flate2::Compress::new(flate2::Compression::new(6),false);
+   for x in v.chunks(1<<20){let mut out=Vec::with_capacity(2<<20);c.compress_vec(x,&mut out,flate2::FlushCompress::Sync).unwrap();unsafe{w.get_mut()}.unwrap().write_all(&out).unwrap();}
+   let mut h=crc32fast::Hasher::new();h.update(&v);unsafe{w.set_file_metadata(v.len()as u64,h.finalize())}.unwrap();
+  }else{w.write_all(&v).unwrap();}w.finish().unwrap();
+  assert!(!joined(&z,&job()));let out=t.path().join(format!("out {linked}"));let j=job();let l=scan(&z,&s,"",&j).unwrap();
+  extract(&l,&out,&Default::default(),&s,"",&j).unwrap();assert!(fs::read(out.join("a.txt")).unwrap()==v);
+ }
+}
+#[test]
+fn mixed_sizes_keep_order_and_stored_damage_is_found(){
+ let t=tempfile::tempdir().unwrap();let d=t.path().join("묶음");let j=job();let s=Settings::default();let mut x=88172645463325252u64;
+ let random:Vec<u8>=(0..(5<<17)+1).flat_map(|_|{x^=x<<13;x^=x>>7;x^=x<<17;x.to_le_bytes()}).collect();
+ for i in 0..6{put(&d.join(format!("{i} 작은.txt")),format!("내용 {i}").as_bytes());put(&d.join(format!("{i} 글.txt")),&mixed((2<<20)+i));put(&d.join(format!("{i} 사진.jpg")),&random[i..]);}put(&d.join("빈 파일"),b"");
+ let src=gather(&[d.clone()],&j).unwrap();let z=t.path().join("a.zip");let mut w=zip::ZipWriter::new(File::create(&z).unwrap());let pieces=zip_add(&mut w,&src,&s,"",&j).unwrap();w.finish().unwrap();
+ assert_eq!(pieces.len(),12);let l=scan(&z,&s,"",&j).unwrap();verify_with(&l,&s,"",&job(),&pieces).unwrap();
+ let out=t.path().join("out");extract(&l,&out,&Default::default(),&s,"",&job()).unwrap();
+ let mut a=zip::ZipArchive::new(File::open(&z).unwrap()).unwrap();assert_eq!(a.len(),src.len());let mut at=0;
+ for (i,x) in src.iter().enumerate(){let e=a.by_index(i).unwrap();assert_eq!(e.name().unwrap().trim_end_matches('/'),x.name.trim_end_matches('/'));if x.name.ends_with("3 사진.jpg"){assert_eq!(e.compression(),zip::CompressionMethod::Stored);at=e.data_start().unwrap()as usize+(3<<20);}
+  if !x.dir{assert!(fs::read(&x.path).unwrap()==fs::read(out.join(&x.name)).unwrap(),"{}",x.name);}}
+ let mut bad=fs::read(&z).unwrap();bad[at]^=1;let b=t.path().join("b.zip");put(&b,&bad);let l=scan(&b,&s,"",&j).unwrap();assert!(verify_with(&l,&s,"",&job(),&pieces).is_err());
+ let out=t.path().join("bad");assert!(extract(&l,&out,&Default::default(),&s,"",&job()).is_err()&&!out.exists());no_temp(t.path());
+}
