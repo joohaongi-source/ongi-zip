@@ -65,7 +65,7 @@ fn 설정과_테마로_가는_길은_하나뿐이다(){
 #[test]
 #[allow(non_snake_case)]
 fn 단축키는_메뉴나_도구에_있는_명령만_가리킨다(){
- for k in KEYS{assert!(entries().contains(&k.0)||TOOLS.contains(&k.0),"{}",k.0);}
+ for k in KEYS{assert!(entries().contains(&k.0)||TOOLS.contains(&k.0)||k.0=="환경설정"/*오른쪽 위 단추*/,"{}",k.0);}
 }
 #[test]
 #[allow(non_snake_case)]
@@ -146,7 +146,7 @@ fn 메뉴에_마우스를_올리면_모든_항목이_강조된다(){
   open_menu(&ctx,&mut s,name);
   for a in list.split('|').filter(|a|*a!="-"){
    let p=row(&ctx,&mut s,a);let mut o=frame(&ctx,&mut s,vec![Event::PointerMoved(p)]);for _ in 0..30{o=frame(&ctx,&mut s,vec![]);}
-   let tint=look::palette(1,&ctx).tint;let mut v=vec![];for x in &o.shapes{fills(&x.shape,&mut v)}
+   let tint=look::palette(Settings::default().theme,&ctx).tint;let mut v=vec![];for x in &o.shapes{fills(&x.shape,&mut v)}
    assert!(v.iter().any(|(r,c)|*c==tint&&r.contains(p)&&r.height()<50.),"강조 없음: {name} > {a}");
   }
   frame(&ctx,&mut s,vec![Event::Key{key:Key::Escape,physical_key:None,pressed:true,repeat:false,modifiers:Default::default()}]);
@@ -182,7 +182,7 @@ fn title(ctx:&egui::Context,s:&mut Screen,name:&str)->Pos2{
  frame(ctx,s,vec![]);let o=frame(ctx,s,vec![]);texts(&o).into_iter().find(|(t,p)|t==name&&p.y<50.).unwrap().1
 }
 fn lit(ctx:&egui::Context,o:&FullOutput,p:Pos2)->bool{
- let tint=look::palette(1,ctx).tint;let mut v=vec![];for x in &o.shapes{fills(&x.shape,&mut v)}
+ let tint=look::palette(Settings::default().theme,ctx).tint;let mut v=vec![];for x in &o.shapes{fills(&x.shape,&mut v)}
  v.iter().any(|(r,c)|*c==tint&&r.contains(p)&&r.height()<50.)
 }
 fn shown(o:&FullOutput,name:&str)->bool{texts(o).iter().any(|(t,_)|t.trim()==name)}
@@ -225,3 +225,36 @@ pub(super) fn tap(ctx:&egui::Context,s:&mut Screen,text:&str){
  let p=texts(&o).into_iter().find(|(t,_)|t==text).unwrap_or_else(||panic!("화면에 없음: {text}")).1;click(ctx,s,p,PointerButton::Primary);
 }
 pub(super) fn wait(ctx:&egui::Context,s:&mut Screen,n:usize){for _ in 0..n{frame(ctx,s,vec![]);std::thread::sleep(Duration::from_millis(5));}}
+fn light(c:Color32)->f32{let f=|v:u8|{let v=v as f32/255.;if v<=0.03928{v/12.92}else{((v+0.055)/1.055).powf(2.4)}};0.2126*f(c.r())+0.7152*f(c.g())+0.0722*f(c.b())}
+fn contrast(a:Color32,b:Color32)->f32{let(a,b)=(light(a),light(b));(a.max(b)+0.05)/(a.min(b)+0.05)}
+#[test]
+#[allow(non_snake_case)]
+fn 모든_테마에서_글자가_바탕과_구별된다(){
+ let ctx=context();
+ for id in 0..7{let p=look::palette(id,&ctx);
+  for (name,a,b,least) in [("본문",p.ink,p.surface,7.),("흐린 글자",p.dim,p.surface,4.),("위쪽 줄",Color32::WHITE,p.deep,7.),("주요 단추",Color32::WHITE,p.primary,4.)]{
+   let c=contrast(a,b);assert!(c>=least,"테마 {id} {name}: {c:.2}");}
+ }
+}
+#[test]
+#[allow(non_snake_case)]
+fn 모든_테마와_좁은_창에서_큰_아이콘_줄이_다_보인다(){
+ let ctx=context();
+ for id in 0..7{for w in [780.,1200.]{
+  let mut s=opened(&["가.txt","나.png"]);s.cfg.theme=id;
+  let mut out=None;for _ in 0..3{out=Some(ctx.run(RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,vec2(w,600.))),..Default::default()},|c|s.draw(c)));}
+  let t=texts(&out.unwrap());
+  for a in ["새 압축","열기","압축 풀기","자동 풀기","선택 풀기","파일 추가","파일 삭제","환경설정"]{
+   let p=t.iter().find(|x|x.0==a).unwrap_or_else(||panic!("테마 {id} 폭 {w}: {a} 없음")).1;
+   assert!(p.x>=0.&&p.x<w-20.,"테마 {id} 폭 {w}: {a}이(가) 창 밖 {p:?}");}
+ }}
+}
+#[test]
+#[allow(non_snake_case)]
+fn 예전_기본_설정만_새_모습으로_바꾼다(){
+ let d=tempfile::tempdir().unwrap();let p=d.path().join("s.json");
+ let load=|t:&str|{fs::write(&p,t).unwrap();let s=Settings::load_at(&p);(s.theme,s.font,s.right,s.flow)};
+ assert_eq!(load(r#"{"flow":1,"theme":1,"font":13.0,"right":true}"#),(6,14.,false,2),"예전 기본값");
+ assert_eq!(load(r#"{"flow":1,"theme":2,"font":16.0,"right":true}"#),(2,16.,false,2),"직접 고른 테마와 글자 크기는 그대로");
+ assert_eq!(load(r#"{"flow":2,"theme":1,"font":13.0,"right":true}"#),(1,13.,true,2),"새 버전에서 고른 값은 그대로");
+}

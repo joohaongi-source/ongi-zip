@@ -21,7 +21,7 @@ pub struct Settings {
  /// 압축이 끝나면 폴더 열기. 풀기는 open을 쓴다.
  pub open_pack:bool,
 }
-impl Default for Settings {fn default()->Self{ Self{alg:0,dict:16,block:32,toolbar_items:[true;10],tree:true,right:true,status:true,toolbar:true,comment:false,cols:[true,true,true,true,true,true,false,false,false,false,false],theme:1,font:13.,level:3,custom:7,format:0,purpose:0,verify_mb:0,verify:true,open:false,dest:String::new(),collision:0,limit:32,exclude:String::new(),warn:RISK.into(),encoding:0,recent:vec![],remember:false,flat:false,close_pack:true,close_unpack:true,smart:true,threads:1,solid:true,split:0,top:false,ram:256,shell:false,quick_zip:true,ext:vec![],context:[true;8],auto:false,flow:1,open_pack:false}}}
+impl Default for Settings {fn default()->Self{ Self{alg:0,dict:16,block:32,toolbar_items:[true;10],tree:true,right:false,status:true,toolbar:true,comment:false,cols:[true,true,true,true,true,true,false,false,false,false,false],theme:6,font:14.,level:3,custom:7,format:0,purpose:0,verify_mb:0,verify:true,open:false,dest:String::new(),collision:0,limit:32,exclude:String::new(),warn:RISK.into(),encoding:0,recent:vec![],remember:false,flat:false,close_pack:true,close_unpack:true,smart:true,threads:1,solid:true,split:0,top:false,ram:256,shell:false,quick_zip:true,ext:vec![],context:[true;8],auto:false,flow:2,open_pack:false}}}
 #[cfg(test)]
 // 시험이 실제 사용자의 설정이나 동시에 도는 다른 시험의 설정을 바꾸지 않게 한다.
 pub fn settings_file()->PathBuf{std::env::temp_dir().join(format!("ongi-zip-test-{}-{:?}",std::process::id(),std::thread::current().id())).join("settings.json")}
@@ -31,6 +31,8 @@ impl Settings{
  pub fn load()->Self{Self::load_at(&settings_file())}
  pub(crate) fn load_at(path:&Path)->Self{let mut s:Self=fs::read(path).ok().and_then(|v|serde_json::from_slice(&v).ok()).unwrap_or_default();
  if s.flow==0{s.close_pack=true;s.close_unpack=true;s.flow=1;}
+ // 새 디자인이 나오기 전의 기본값을 그대로 쓰던 것만 새 기본값으로 바꾼다. 직접 고른 테마와 글자 크기는 둔다.
+ if s.flow==1{if s.theme==1{s.theme=6}if s.font==13.{s.font=14.}s.right=false;s.flow=2;}
  s.format=s.format.min(8);s.level=s.level.min(7);s.custom=s.custom.clamp(1,9);s.font=s.font.clamp(12.,20.);s.purpose=s.purpose.min(5);s.limit=s.limit.clamp(1,65536);s.threads=s.threads.clamp(1,16);s.ram=s.ram.clamp(64,2048);s.split=s.split.min(65536);s.cols[0]=true;
  s.encoding=s.encoding.min(4);if s.theme>=crate::appearance::NAMES.len(){s.theme=0;}s.collision=s.collision.min(2);s.alg=s.alg.min(2);
  s.block=s.block.clamp(1,1024);s.dict=s.dict.clamp(1,64);s.verify_mb=s.verify_mb.min(65536);s}
