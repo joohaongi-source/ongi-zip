@@ -23,8 +23,12 @@ pub struct Palette {
     pub primary: Color32,
     pub tint: Color32,
     pub dot: Color32,
-    /// 큰 아이콘 줄의 짙은 바탕. 위에는 항상 흰 글자를 쓴다.
+    /// 큰 아이콘 줄과 제목 줄의 바탕. 테마를 가장 크게 구별하는 색이다.
     pub deep: Color32,
+    /// deep 위에 쓰는 글자색.
+    pub on: Color32,
+    /// 아이콘을 모두 같은 색으로 그린다.
+    pub mono: bool,
     pub dark: bool,
 }
 impl Palette {
@@ -32,45 +36,63 @@ impl Palette {
     pub fn soft(&self) -> Color32 {
         self.line.lerp_to_gamma(self.surface, 0.42)
     }
+    /// 큰 아이콘의 바탕색.
+    pub fn tile(&self, group: usize) -> Color32 {
+        if self.mono {
+            rgb(0x7b8490)
+        } else if self.dark && group == 6 {
+            rgb(0x5a5f6a)
+        } else {
+            hue(group)
+        }
+    }
+    /// 고른 폴더 줄의 바탕색. 위에는 흰 글자를 쓴다.
+    pub fn picked(&self) -> Color32 {
+        if self.dark || self.on != Color32::WHITE { self.primary } else { self.deep }
+    }
+    /// 위쪽 줄에서 마우스를 올린 단추의 바탕.
+    pub fn glow(&self) -> Color32 {
+        self.on.gamma_multiply(0.12)
+    }
 }
 fn rgb(n: u32) -> Color32 {
     Color32::from_rgb((n >> 16) as u8, (n >> 8) as u8, n as u8)
 }
 pub fn palette(id: usize, ctx: &Context) -> Palette {
     // 0~2는 기존 환경설정의 Windows, 밝게, 어둡게 순서를 유지한다.
-    let i = if id == 0 {
-        if ctx.system_theme() == Some(Theme::Dark) {
-            2
-        } else {
-            6
-        }
-    } else {
-        id
-    };
+    let i = if id == 0 && ctx.system_theme() == Some(Theme::Dark) { 2 } else { id };
+    // 이름만 다르고 비슷해 보이지 않도록 위쪽 줄, 옆 칸, 강조색을 테마마다 다르게 둔다.
     let [canvas, surface, bar, panel, ink, dim, line, accent, primary, tint, dot] = match i {
-        2 => [
-            0x12141a, 0x1e222d, 0x1e222d, 0x252b39, 0xf1f5f9, 0xb7c0d5, 0x424c64, 0xb1baff,
-            0x5148dd, 0x353e67, 0x303746,
+        // Windows 기본 창처럼 밝은 회백색
+        0 => [
+            0xf0f3f7, 0xffffff, 0xfbfcfd, 0xf6f7f9, 0x1a1a1a, 0x4b5563, 0xd3d8de, 0x005fb8,
+            0x005fb8, 0xd9eafb, 0xc8d0d9,
         ],
+        // 푸른 기가 없는 검정
+        2 => [
+            0x000000, 0x121212, 0x242426, 0x1e1e20, 0xf5f5f5, 0xbcbcc2, 0x4a4a50, 0x7cc4ff,
+            0x0b6bcb, 0x173f66, 0x4a4a50,
+        ],
+        // 아이콘까지 무채색
         3 => [
-            0xeceef1, 0xffffff, 0xfbf9fb, 0xf5f6f8, 0x1f2328, 0x525d6a, 0xcbd1d9, 0x0068b5,
-            0x006ec5, 0xe1effb, 0xcdd3dc,
+            0xd6d9dd, 0xf3f4f5, 0xe9ebed, 0xdfe2e5, 0x1b1e22, 0x454c55, 0xb3b9c1, 0x343b44,
+            0x4a525c, 0xc6ccd4, 0xb3b9c1,
         ],
         4 => [
-            0xebf2fa, 0xffffff, 0xf7fafe, 0xeff6ff, 0x172e56, 0x465f80, 0xbed1e9, 0x1e50c4,
-            0x245bdd, 0xdbeafe, 0xc2d5ed,
+            0xdff1ff, 0xffffff, 0xf1f9ff, 0xe0f2ff, 0x0b2a45, 0x3a5a78, 0xaed6f5, 0x0264a8,
+            0x0b6fbf, 0xbfe3ff, 0xaed6f5,
         ],
         5 => [
-            0xf2ede4, 0xfffdfa, 0xfcf9f4, 0xf8f2e7, 0x30251e, 0x6e5743, 0xdacbb5, 0x994307,
-            0xb45309, 0xfce6cd, 0xdacbb5,
+            0xefe0cb, 0xfffaf2, 0xf9efe0, 0xf4e5d0, 0x33211a, 0x6b4a38, 0xdcc3a6, 0x9a3412,
+            0xb5451b, 0xffd9bd, 0xdcc3a6,
         ],
         6 => [
-            0xeaeff5, 0xffffff, 0xf3f5f8, 0xf3f5f8, 0x16202f, 0x52606f, 0xcdd5df, 0x245fb8,
+            0xeaeff5, 0xffffff, 0xf3f5f8, 0xf0f3f7, 0x16202f, 0x465464, 0xcdd5df, 0x245fb8,
             0x2a69c4, 0xd6e6fb, 0xc5d0dd,
         ],
         _ => [
-            0xf5f3e1, 0xffffff, 0xffffff, 0xfcfaed, 0x0d1116, 0x273646, 0xcecab2, 0x214fee,
-            0x2457f7, 0xe5ebff, 0xdcd8bf,
+            0xfff3c4, 0xfffdf5, 0xfff9e3, 0xfff2c2, 0x2b2108, 0x665323, 0xe5cf88, 0x8a5200,
+            0x96590a, 0xffe594, 0xe5cf88,
         ],
     }
     .map(rgb);
@@ -87,12 +109,16 @@ pub fn palette(id: usize, ctx: &Context) -> Palette {
         tint,
         dot,
         deep: rgb(match i {
-            2 => 0x191d27,
-            3 => 0x2c3644,
-            4 => 0x1c3c78,
-            5 => 0x4a2f1e,
-            _ => 0x1d3557,
+            0 => 0xe3e8ee,
+            2 => 0x000000,
+            3 => 0x555b63,
+            4 => 0x9fd4fc,
+            5 => 0x6b3f2a,
+            6 => 0x1d3557,
+            _ => 0xfcd34d,
         }),
+        on: if matches!(i, 2 | 3 | 5 | 6) { Color32::WHITE } else { ink },
+        mono: i == 3,
         dark: i == 2,
     }
 }
@@ -130,6 +156,8 @@ pub fn style(ctx: &Context, p: Palette, size: f32) {
     let w = &mut v.widgets;
     w.noninteractive.bg_stroke = v.window_stroke;
     w.noninteractive.bg_fill = p.panel;
+    // 창이 떠 있을 때 뒤쪽을 이 색으로 흐리게 한다.
+    w.noninteractive.weak_bg_fill = p.panel;
     w.noninteractive.fg_stroke.color = p.ink;
     for b in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
         b.corner_radius = CornerRadius::same(5);
@@ -382,7 +410,7 @@ pub fn tool(ui: &mut Ui, p: Palette, id: usize, title: &str, on: bool, compact: 
     if hot {
         paint.rect_filled(r, 9., p.tint);
     }
-    let color = if !on { p.dim.gamma_multiply(0.55) } else if hot { p.accent } else { p.ink };
+    let color = if !on { p.dim.gamma_multiply(0.7) } else if hot { p.accent } else { p.ink };
     let x = if compact { r.center().x } else { r.left() + 19. };
     glyph(paint, pos2(x, r.center().y), id, color, 0.88, 1.6);
     if !compact {
@@ -395,19 +423,19 @@ pub fn hue(group: usize) -> Color32 {
     rgb([0xdb5a22, 0xb47a0c, 0x2f7de1, 0x2f7de1, 0x218a62, 0xc9433a, 0x50688c][group.min(6)])
 }
 /// 짙은 바탕 위에 놓는 큰 아이콘 단추.
-pub fn big(ui: &mut Ui, id: usize, title: &str, fill: Color32, on: bool, width: f32) -> Response {
+pub fn big(ui: &mut Ui, p: Palette, id: usize, title: &str, fill: Color32, on: bool, width: f32) -> Response {
     let (r, res) = ui.allocate_exact_size(vec2(width, 76.), if on { Sense::click() } else { Sense::hover() });
     res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, on, title));
     let paint = ui.painter();
     if on && (res.hovered() || res.has_focus()) {
-        paint.rect_filled(r, 10., Color32::from_white_alpha(26));
+        paint.rect_filled(r, 10., p.glow());
     }
-    let fade = if on { 1. } else { 0.42 };
+    let fade = if on { 1. } else { 0.5 };
     let c = pos2(r.center().x, r.top() + 27.);
     paint.rect_filled(Rect::from_center_size(c, vec2(40., 40.)), 11., fill.gamma_multiply(fade));
     glyph(paint, c, id, Color32::WHITE.gamma_multiply(fade), 1.06, 2.);
-    let g = paint.layout_no_wrap(title.into(), FontId::proportional(13.), Color32::WHITE.gamma_multiply(fade));
-    paint.galley(pos2(r.center().x - g.size().x / 2., r.bottom() - 17. - g.size().y / 2.), g, Color32::WHITE);
+    let g = paint.layout_no_wrap(title.into(), FontId::proportional(13.), if on { p.on } else { p.on.gamma_multiply(0.66) });
+    paint.galley(pos2(r.center().x - g.size().x / 2., r.bottom() - 17. - g.size().y / 2.), g, p.on);
     res
 }
 pub fn folder(p: &Painter, c: Pos2, size: f32) {
@@ -598,11 +626,12 @@ pub fn themes(ui: &mut Ui, current: &mut usize) {
                         active.surface
                     },
                 );
-                p.rect_filled(mini, 4., t.canvas);
+                p.rect_filled(mini, 4., t.surface);
+                p.rect_filled(Rect::from_min_size(mini.min, vec2(mini.width() * 0.26, mini.height())), 4., t.panel);
                 p.rect_filled(Rect::from_min_size(mini.min, vec2(mini.width(), 19.)), 4., t.deep);
                 for (k, n) in [0, 1, 2, 4, 5, 6].into_iter().enumerate() {
                     let at = mini.min + vec2(6. + k as f32 * 14., 5.);
-                    p.rect_filled(Rect::from_min_size(at, vec2(9., 9.)), 2.5, hue(n));
+                    p.rect_filled(Rect::from_min_size(at, vec2(9., 9.)), 2.5, t.tile(n));
                 }
                 let sample = Rect::from_center_size(
                     mini.center() + vec2(0., 10.),

@@ -116,7 +116,7 @@ struct Review {
     lettering: native_text::Lettering,
     /// 마지막으로 제목 줄에 칠한 색.
     #[cfg(windows)]
-    caption: Option<egui::Color32>,
+    caption: Option<(egui::Color32, egui::Color32)>,
     screen: preview::Screen,
     output: Option<PathBuf>,
     frames: u32,
@@ -124,14 +124,13 @@ struct Review {
 
 /// 제목 줄을 화면 위쪽과 같은 색으로 맞춘다. Windows 11에만 있는 기능이라, 안 되는 곳에서는 원래 색이 남는다.
 #[cfg(windows)]
-fn caption(frame: &eframe::Frame, color: egui::Color32, last: &mut Option<egui::Color32>) {
+fn caption(frame: &eframe::Frame, color: (egui::Color32, egui::Color32), last: &mut Option<(egui::Color32, egui::Color32)>) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR};
     if last.replace(color) == Some(color) { return }
     let Ok(handle) = frame.window_handle() else { return };
     let RawWindowHandle::Win32(h) = handle.as_raw() else { return };
-    let text = 0x00ff_ffffu32;
-    let back = u32::from_le_bytes([color.r(), color.g(), color.b(), 0]);
+    let [back, text] = [color.0, color.1].map(|c| u32::from_le_bytes([c.r(), c.g(), c.b(), 0]));
     for (what, value) in [(DWMWA_CAPTION_COLOR, back), (DWMWA_TEXT_COLOR, text)] {
         // SAFETY: 이 프로그램이 띄운 창에 4바이트 색 값 하나만 넘긴다.
         unsafe { DwmSetWindowAttribute(h.hwnd.get() as _, what as u32, (&value as *const u32).cast(), 4); }

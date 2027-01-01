@@ -232,7 +232,7 @@ fn contrast(a:Color32,b:Color32)->f32{let(a,b)=(light(a),light(b));(a.max(b)+0.0
 fn 모든_테마에서_글자가_바탕과_구별된다(){
  let ctx=context();
  for id in 0..7{let p=look::palette(id,&ctx);
-  for (name,a,b,least) in [("본문",p.ink,p.surface,7.),("흐린 글자",p.dim,p.surface,4.),("위쪽 줄",Color32::WHITE,p.deep,7.),("주요 단추",Color32::WHITE,p.primary,4.)]{
+  for (name,a,b,least) in [("본문",p.ink,p.surface,7.),("흐린 글자",p.dim,p.surface,5.),("위쪽 줄",p.on,p.deep,6.5),("옆 칸의 흐린 글자",p.dim,p.panel,4.5),("고른 줄",p.ink,p.tint,7.),("고른 줄의 흐린 글자",p.dim,p.tint,4.5),("고른 폴더",Color32::WHITE,p.picked(),4.5),("강조",p.accent,p.surface,4.5),("주요 단추",Color32::WHITE,p.primary,4.5)]{
    let c=contrast(a,b);assert!(c>=least,"테마 {id} {name}: {c:.2}");}
  }
 }
@@ -257,4 +257,65 @@ fn 예전_기본_설정만_새_모습으로_바꾼다(){
  assert_eq!(load(r#"{"flow":1,"theme":1,"font":13.0,"right":true}"#),(6,14.,false,2),"예전 기본값");
  assert_eq!(load(r#"{"flow":1,"theme":2,"font":16.0,"right":true}"#),(2,16.,false,2),"직접 고른 테마와 글자 크기는 그대로");
  assert_eq!(load(r#"{"flow":2,"theme":1,"font":13.0,"right":true}"#),(1,13.,true,2),"새 버전에서 고른 값은 그대로");
+}
+
+fn over(top:Color32,under:Color32)->Color32{let k=1.-top.a()as f32/255.;let f=|a:u8,b:u8|(a as f32+b as f32*k).min(255.)as u8;Color32::from_rgb(f(top.r(),under.r()),f(top.g(),under.g()),f(top.b(),under.b()))}
+/// 그려진 순서대로 바탕과 글자를 모아, 바탕과 잘 구별되지 않는 글자를 찾는다. 다른 창에 가려진 글자는 뺀다.
+fn faint(o:&FullOutput,least:f32)->Vec<String>{
+ enum Mark{Fill(Rect,Color32),Text(String,Rect,Color32)}
+ fn flat(s:&Shape,clip:Rect,out:&mut Vec<Mark>){match s{
+  Shape::Vec(v)=>for x in v{flat(x,clip,out)},
+  Shape::Rect(r)=>out.push(Mark::Fill(r.rect.intersect(clip),r.fill)),
+  Shape::Circle(c)=>out.push(Mark::Fill(Rect::from_center_size(c.center,Vec2::splat(c.radius*1.4)).intersect(clip),c.fill)),
+  Shape::Text(t)=>{let r=t.visual_bounding_rect();if clip.contains(r.center())&&!t.galley.text().trim().is_empty(){
+   for s in &t.galley.job.sections{let c=t.override_text_color.unwrap_or(if s.format.color==Color32::PLACEHOLDER{t.fallback_color}else{s.format.color});
+    out.push(Mark::Text(t.galley.text().into(),r,c.gamma_multiply(t.opacity_factor)));}}}
+  _=>()}}
+ let mut m=vec![];for s in &o.shapes{flat(&s.shape,s.clip_rect,&mut m);}
+ let mut bad=vec![];
+ for (i,x) in m.iter().enumerate(){let Mark::Text(name,r,c)=x else{continue};let at=r.center();
+  if m[i+1..].iter().any(|y|matches!(y,Mark::Fill(b,f) if f.a()==255&&b.contains(at))){continue}
+  let back=m[..i].iter().fold(Color32::BLACK,|b,y|match y{Mark::Fill(q,f) if q.contains(at)=>over(*f,b),_=>b});
+  let v=contrast(over(*c,back),back);if v<least{bad.push(format!("{name} {v:.1} (글자 {c:?} 바탕 {back:?})"));}}
+ bad
+}
+#[test]
+#[allow(non_snake_case)]
+fn 모든_테마의_모든_화면에서_글자가_보인다(){
+ let mut bad=vec![];let mut clock=0.;
+ for id in 0..7{for dark in [false,true]{if dark&&id!=0{continue}
+  let ctx=context();
+  let mut see=|name:String,s:&mut Screen,at:Option<Pos2>,least:f32|{
+   let mut o=None;for _ in 0..4{clock+=1.;let mut raw=RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,vec2(1200.,740.))),time:Some(clock),system_theme:Some(if dark{Theme::Dark}else{Theme::Light}),..Default::default()};
+    if let Some(p)=at{raw.events.push(Event::PointerMoved(p));}o=Some(ctx.run(raw,|c|s.draw(c)));}
+   for b in faint(&o.unwrap(),least){bad.push(format!("테마 {id}{} {name}: {b}",if dark{" 어둡게"}else{""}));}};
+  let new=||{let mut s=opened(&["가.txt","나.png","사진/다.jpg"]);s.cfg.theme=id;s.cfg.right=true;s};
+  let mut s=new();s.sel=Sel::from(["가.txt".to_string()]);
+  // 못 쓰는 단추는 일부러 흐리게 그리므로, 모든 단추를 쓸 수 있게 해 놓고 본다.
+  see("목록".into(),&mut s,None,4.5);for y in [60.,100.,180.,240.,275.,310.]{see(format!("올림 {y}"),&mut s,Some(pos2(330.,y)),4.5);see(format!("옆 올림 {y}"),&mut s,Some(pos2(60.,y)),4.5);}
+  s.sel.clear();see("아무것도 안 고름".into(),&mut s,None,2.8);
+  let mut s=Screen{init:true,..Default::default()};s.cfg=Settings::default();s.cfg.theme=id;see("첫 화면".into(),&mut s,None,2.8);
+  for page in 0..PREF.len(){let mut s=new();s.sel=Sel::from(["가.txt".to_string()]);s.edit=s.cfg.clone();s.dlg="환경설정";s.page=page;see(format!("환경설정 {}",PREF[page]),&mut s,None,if PREF[page]=="테마"{4.5}else{2.1});}
+  for d in ["새 압축","압축 풀기","파일 추가","이름 바꾸기","압축 형식 변환","분할 압축","일괄 풀기"]{let mut s=new();s.sel=Sel::from(["가.txt".to_string()]);s.command(&ctx,d);see(d.into(),&mut s,None,2.1);}
+  let mut s=new();s.msg="작업을 마치지 못했습니다.".into();see("알림".into(),&mut s,None,2.1);
+ }}
+ bad.sort();bad.dedup();assert!(bad.is_empty(),"{}개\n{}",bad.len(),bad.join("\n"));
+}
+#[test]
+#[allow(non_snake_case)]
+fn 테마끼리_위쪽_줄과_옆_칸이_뚜렷하게_다르다(){
+ let ctx=context();let p:Vec<_>=(0..7).map(|i|look::palette(i,&ctx)).collect();
+ let far=|a:Color32,b:Color32|(0..3).map(|i|(a[i]as f32-b[i]as f32).powi(2)).sum::<f32>().sqrt();
+ for a in 0..7{for b in 0..a{let d=far(p[a].deep,p[b].deep);assert!(d>=40.,"{a}, {b}의 위쪽 줄이 비슷함: {d:.0}");}}
+}
+#[test]
+#[allow(non_snake_case)]
+fn 테마를_고르는_동안_뒤쪽은_눌리지_않는다(){
+ let ctx=context();let mut s=opened(&["가.txt","나.png"]);let p=at(&ctx,&mut s,"가.txt");
+ s.edit=s.cfg.clone();s.dlg="환경설정";s.page=PREF.iter().position(|t|*t=="테마").unwrap();
+ for _ in 0..3{frame(&ctx,&mut s,vec![]);}
+ let back=pos2(60.,p.y.min(700.));for q in [back,pos2(1150.,400.),pos2(55.,90.),pos2(900.,600.)]{click(&ctx,&mut s,q,PointerButton::Primary);frame(&ctx,&mut s,vec![]);}
+ assert!(s.sel.is_empty()&&s.dlg=="환경설정"&&s.folder.is_empty());
+ tap(&ctx,&mut s,"블랙");assert_eq!(s.edit.theme,2);
+ tap(&ctx,&mut s,"취소");assert_eq!((s.dlg,s.cfg.theme),("",6));
 }

@@ -21,41 +21,43 @@ impl Screen{
  let colors=self.colors(ctx);let mut cmd=None::<String>;let l=self.list.clone();
  self.bars.clear();self.drop=None;
  let modal=!self.dlg.is_empty()||!self.msg.is_empty()||self.task.as_ref().is_some_and(|t|!t.hidden);
+ // 테마를 고르는 동안에는 뒤쪽을 흐리게 하지 않아, 바뀐 색과 글자를 그대로 보여 준다. 눌리는 것은 shield가 막는다.
+ let fade=modal&&!self.trying();
  TopBottomPanel::top("top").frame(Frame::new().fill(colors.deep)).show_separator_line(false).show(ctx,|ui|{
-  if modal{ui.disable();}
+  if fade{ui.disable();}
   ui.spacing_mut().item_spacing.y=0.;
-  self.menu_row(ui,&mut cmd);
+  self.menu_row(ui,colors,&mut cmd);
   if self.cfg.toolbar{self.tool_row(ui,colors,l.is_some(),&mut cmd);}
  });
- if let Some(l)=&l{TopBottomPanel::top("path").frame(Frame::new().fill(colors.panel).inner_margin(Margin::symmetric(12,7))).show_separator_line(false).show(ctx,|ui|{if modal{ui.disable();}self.path_row(ui,colors,l)});}
+ if let Some(l)=&l{TopBottomPanel::top("path").frame(Frame::new().fill(colors.panel).inner_margin(Margin::symmetric(12,7))).show_separator_line(false).show(ctx,|ui|{if fade{ui.disable();}self.path_row(ui,colors,l)});}
  if self.cfg.status||self.task.is_some()||!self.note.is_empty(){
-  TopBottomPanel::bottom("status").frame(Frame::new().fill(colors.deep).inner_margin(Margin::symmetric(14,3))).show_separator_line(false).show(ctx,|ui|{if modal{ui.disable();}self.status_row(ui,colors,l.as_ref())});
+  TopBottomPanel::bottom("status").frame(Frame::new().fill(colors.deep).inner_margin(Margin::symmetric(14,3))).show_separator_line(false).show(ctx,|ui|{if fade{ui.disable();}self.status_row(ui,colors,l.as_ref())});
  }
  if let Some(l)=&l{
   let pad=|c|Frame::new().fill(c).inner_margin(Margin::symmetric(8,8));
-  if self.cfg.comment{TopBottomPanel::bottom("comment").frame(pad(colors.panel)).show_separator_line(false).show(ctx,|ui|{if modal{ui.disable();}ui.label(format!("설명   {}",l.comment));});}
-  if self.cfg.tree{SidePanel::left("folders").resizable(true).default_width(190.).width_range(135. ..=320.).frame(pad(colors.panel)).show_separator_line(false).show(ctx,|ui|{if modal{ui.disable();}self.tree_ui(ui,colors,l)});}
-  if self.cfg.right&&ctx.screen_rect().width()>945.{SidePanel::right("info").resizable(true).default_width(232.).frame(Frame::new().fill(colors.panel).inner_margin(Margin::symmetric(14,12))).show_separator_line(false).show(ctx,|ui|{if modal{ui.disable();}self.info_ui(ui,ctx,colors,l)});}
+  if self.cfg.comment{TopBottomPanel::bottom("comment").frame(pad(colors.panel)).show_separator_line(false).show(ctx,|ui|{if fade{ui.disable();}ui.label(format!("설명   {}",l.comment));});}
+  if self.cfg.tree{SidePanel::left("folders").resizable(true).default_width(190.).width_range(135. ..=320.).frame(pad(colors.panel)).show_separator_line(false).show(ctx,|ui|{if fade{ui.disable();}self.tree_ui(ui,colors,l)});}
+  if self.cfg.right&&ctx.screen_rect().width()>945.{SidePanel::right("info").resizable(true).default_width(232.).frame(Frame::new().fill(colors.panel).inner_margin(Margin::symmetric(14,12))).show_separator_line(false).show(ctx,|ui|{if fade{ui.disable();}self.info_ui(ui,ctx,colors,l)});}
  }
- CentralPanel::default().frame(Frame::new().fill(if l.is_none(){colors.canvas}else{colors.surface})).show(ctx,|ui|{if modal{ui.disable();}
+ CentralPanel::default().frame(Frame::new().fill(if l.is_none(){colors.canvas}else{colors.surface})).show(ctx,|ui|{if fade{ui.disable();}
   if l.is_none(){look::welcome(ui,colors,&mut cmd);return}
   self.list_ui(ui,ctx,colors,&mut cmd);
  });
  self.shut=false;
  if let Some(c)=cmd{if self.dlg.is_empty()&&self.msg.is_empty(){self.command(ctx,&c)}}
  }
- fn menu_row(&mut self,ui:&mut Ui,cmd:&mut Option<String>){
+ fn menu_row(&mut self,ui:&mut Ui,colors:look::Palette,cmd:&mut Option<String>){
  let narrow=ui.available_width()<865.;
  Frame::new().inner_margin(Margin{left:12,right:12,top:4,bottom:0}).show(ui,|ui|{egui::menu::bar(ui,|ui|{
   ui.spacing_mut().item_spacing.x=2.;ui.spacing_mut().button_padding=vec2(if narrow{7.}else{10.},5.);ui.set_min_height(32.);
-  // 짙은 바탕에서는 펼치거나 올렸을 때도 흰 글자가 보이게 한다.
-  let v=ui.visuals_mut();v.override_text_color=Some(Color32::WHITE);
-  for w in [&mut v.widgets.hovered,&mut v.widgets.active,&mut v.widgets.open]{w.weak_bg_fill=Color32::from_white_alpha(32);w.bg_fill=w.weak_bg_fill;w.bg_stroke=Stroke::NONE;}
+  // 펼치거나 올렸을 때도 위쪽 줄의 글자색을 그대로 쓴다.
+  let v=ui.visuals_mut();v.override_text_color=Some(colors.on);
+  for w in [&mut v.widgets.hovered,&mut v.widgets.active,&mut v.widgets.open]{w.weak_bg_fill=colors.glow();w.bg_fill=w.weak_bg_fill;w.bg_stroke=Stroke::NONE;}
   look::brand(ui);ui.add_space(4.);
   for i in 0..MENUS.len(){self.menu(ui,i,cmd);}
   ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
    if ui.button(RichText::new("환경설정").size(14.)).on_hover_text("F5").clicked(){*cmd=Some("환경설정".into());}
-   let (r,_)=ui.allocate_exact_size(vec2(18.,18.),Sense::hover());look::glyph(ui.painter(),r.center(),9,Color32::WHITE,0.85,1.6);
+   let (r,_)=ui.allocate_exact_size(vec2(18.,18.),Sense::hover());look::glyph(ui.painter(),r.center(),9,colors.on,0.85,1.6);
   });
  });});
  }
@@ -69,10 +71,10 @@ impl Screen{
   let width=((ui.available_width()-gaps*17.)/show.len()as f32).clamp(56.,82.).floor();
   let mut last=show[0].3;
   for (id,a,title,group,color) in show{
-   if group!=last{last=group;let (r,_)=ui.allocate_exact_size(vec2(17.,76.),Sense::hover());ui.painter().vline(r.center().x,r.shrink2(vec2(0.,16.)).y_range(),Stroke::new(1.0_f32,Color32::from_white_alpha(56)));}
-   let fill=if colors.dark&&color==6{colors.line}else{look::hue(color)};let keys=key(a);
+   if group!=last{last=group;let (r,_)=ui.allocate_exact_size(vec2(17.,76.),Sense::hover());ui.painter().vline(r.center().x,r.shrink2(vec2(0.,16.)).y_range(),Stroke::new(1.0_f32,colors.on.gamma_multiply(0.25)));}
+   let fill=colors.tile(color);let keys=key(a);
    let tip=if keys.is_empty(){a.to_owned()}else{format!("{a}   {keys}")};
-   if look::big(ui,id,title,fill,self.enabled(a),width).on_hover_text(tip).clicked(){*cmd=Some(a.into());}
+   if look::big(ui,colors,id,title,fill,self.enabled(a)||self.trying()&&self.usable(a),width).on_hover_text(tip).clicked(){*cmd=Some(a.into());}
   }
  });});
  }
@@ -110,7 +112,7 @@ impl Screen{
  }
  fn status_row(&mut self,ui:&mut Ui,colors:look::Palette,l:Option<&Arc<List>>){
  ui.horizontal(|ui|{
-  ui.set_min_height(28.);ui.spacing_mut().item_spacing.x=20.;let white=|s:String|RichText::new(s).size(13.).color(Color32::WHITE);
+  ui.set_min_height(28.);ui.spacing_mut().item_spacing.x=20.;let white=|s:String|RichText::new(s).size(13.).color(colors.on);
   let add=|ui:&mut Ui,s:String|{ui.add(Label::new(white(s)).extend());};
   if let Some(l)=l{
    add(ui,format!("파일 {}개",self.files));if !self.sel.is_empty(){add(ui,self.picked(l));}
@@ -147,7 +149,7 @@ impl Screen{
    let text=match name{None=>leaf(&l.path),Some(n)=>short(n).to_owned()};
    res.widget_info(||WidgetInfo::selected(WidgetType::SelectableLabel,true,on,&text));
    let p=ui.painter();
-   if on{p.rect_filled(r,7.,colors.deep);}else if res.hovered()||res.has_focus(){p.rect_filled(r,7.,colors.tint);}
+   if on{p.rect_filled(r,7.,colors.picked());}else if res.hovered()||res.has_focus(){p.rect_filled(r,7.,colors.tint);}
    let ink=if on{Color32::WHITE}else{colors.ink};
    let x=if i==0{r.left()+10.}else{let x=r.left()+20.+(name.map_or(0,|n|n.matches('/').count())as f32*13.).min(90.);look::folder(p,pos2(x,r.center().y),20.);x+17.};
    look::line(p,pos2(x,r.center().y),r.right()-x-6.,0.,&text,font.clone(),ink);

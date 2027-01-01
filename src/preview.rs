@@ -265,8 +265,13 @@ impl Screen{
  rows.push(it.clone())}
  rows.sort_by(|a,b|b.dir.cmp(&a.dir).then_with(||{let ord=match self.sort{1=>a.size.cmp(&b.size),2=>a.packed.cmp(&b.packed),5=>a.date.cmp(&b.date),_=>a.name.cmp(&b.name)};if self.reverse{ord.reverse()}else{ord}}));rows
  }
+ /// 환경설정에서 테마를 고르는 중.
+ fn trying(&self)->bool{self.dlg=="환경설정"&&PREF[self.page]=="테마"&&self.msg.is_empty()&&self.task.as_ref().is_none_or(|t|t.hidden)}
  fn enabled(&self,a:&str)->bool{
- if self.task.is_some()||!self.dlg.is_empty()||!self.msg.is_empty(){return false}
+ self.task.is_none()&&self.dlg.is_empty()&&self.msg.is_empty()&&self.usable(a)
+ }
+ /// 떠 있는 창과 상관없이, 지금 압축파일과 선택으로 할 수 있는 명령인지.
+ fn usable(&self,a:&str)->bool{
  let edit=self.list.as_ref().is_some_and(|l|kind(&l.path)=="zip"&&!l.items.iter().any(|i|i.attr=="암호화"));
  match a{
  "파일 추가"|"압축파일 설명 편집"=>edit,"파일 삭제"=>edit&&!self.sel.is_empty(),"이름 바꾸기"=>edit&&self.sel.len()==1,
@@ -354,7 +359,7 @@ impl Screen{
  }
  /// 제목 줄에 칠할 색.
  #[cfg(windows)]
- pub fn caption(&self,ctx:&egui::Context)->Color32{self.colors(ctx).deep}
+ pub fn caption(&self,ctx:&egui::Context)->(Color32,Color32){let c=self.colors(ctx);(c.deep,c.on)}
  fn colors(&self,ctx:&egui::Context)->look::Palette{
     let id=if self.dlg=="환경설정"{self.edit.theme}else{self.cfg.theme};
     look::palette(id,ctx)
@@ -633,9 +638,13 @@ impl Screen{
  if !self.msg.is_empty(){let mut open=true;Window::new("ONGI ZIP").open(&mut open).collapsible(false).default_width(515.).anchor(Align2::CENTER_CENTER,Vec2::ZERO).show(ctx,|ui|{
 self.message(ui,ctx);});if !open{self.msg.clear()}return}
  let d=self.dlg;if d.is_empty(){return}let mut shown=true;
- Window::new(d).resizable(false).collapsible(false).open(&mut shown).anchor(Align2::CENTER_CENTER,Vec2::ZERO).default_width((if d=="환경설정"{720.0_f32}else{570.0_f32}).min(ctx.screen_rect().width()-60.)).default_height(ctx.screen_rect().height()-116.).show(ctx,|ui|{
+ // 테마를 고르는 동안 뒤쪽 화면은 또렷하게 보이지만 눌리지 않는다.
+ let shield=self.trying();
+ if shield{Area::new(Id::new("shield")).order(Order::Middle).fixed_pos(Pos2::ZERO).constrain(false).show(ctx,|ui|{ui.allocate_response(ctx.screen_rect().size(),Sense::click_and_drag());});}
+ let win=Window::new(d).resizable(false).collapsible(false).open(&mut shown).anchor(Align2::CENTER_CENTER,Vec2::ZERO).default_width((if d=="환경설정"{720.0_f32}else{570.0_f32}).min(ctx.screen_rect().width()-60.)).default_height(ctx.screen_rect().height()-116.).show(ctx,|ui|{
  self.dialog(ui,ctx,d);
- });if !shown&&!self.dlg.is_empty(){self.dismiss(ctx);}
+ });if let (true,Some(w))=(shield,&win){ctx.move_to_top(w.response.layer_id);}
+ if !shown&&!self.dlg.is_empty(){self.dismiss(ctx);}
  }
 
  fn prepare(&mut self){
