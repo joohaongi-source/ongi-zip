@@ -21,3 +21,5 @@ U=$(ls -d "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/unrar_sys-0.5.8/vendor/un
 $T-g++ -O2 -std=c++14 -w -D_FILE_OFFSET_BITS=64 -DRAR_SMP -DRARDLL -I"$WORK/include" -c "$U/isnt.cpp" -o "$WORK/isnt.o"
 rm -f "$WORK/libisnt.a"; $T-ar rcs "$WORK/libisnt.a" "$WORK/isnt.o"
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-C link-arg=$WORK/libisnt.a -C link-arg=-lpowrprof -C link-arg=-lshell32 -C link-arg=-lole32 -C link-arg=-loleaut32 -C link-arg=-lwbemuuid -C link-arg=-lkernel32"
+# 탐색기 메뉴 DLL: cd installer && ongi_menu 결과.dll
+ongi_menu(){ $T-windres Menu.rc -O coff -o "$WORK/Menu.o" && $T-g++ -std=c++17 -O2 -s -shared -static -o "$1" Menu.cpp "$WORK/Menu.o" Menu.def -lole32 -lshlwapi -luuid -ladvapi32 -lshell32; }
