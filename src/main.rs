@@ -54,7 +54,12 @@ fn main() -> eframe::Result<()> {
     screen.launch = launch.take();
     screen.small = small;
     let early = if output.is_none() { screen.head_start() } else { None };
+    if screen.over() { return Ok(()) }
+    let over = std::rc::Rc::new(std::cell::Cell::new(false));
+    let told = over.clone();
     let shown = eframe::run_native("ONGI ZIP  ·  온기집", options, Box::new(move |cc| {
+        // 창을 준비하는 사이에 끝났으면 빈 창을 잠깐 보여 주지 않고 바로 마친다.
+        if screen.over() { told.set(true); return Err("작업을 마쳤습니다".into()) }
         let ctx = &cc.egui_ctx;
         let mut fonts = FontDefinitions::default();
         // 한글 글꼴은 설치된 시스템 글꼴을 읽어 사용하며 별도로 배포하지 않습니다.
@@ -86,6 +91,7 @@ fn main() -> eframe::Result<()> {
             lettering: Default::default(),
         }))
     }));
+    if over.get() { return Ok(()) }
     if let (Err(_), Some(job)) = (&shown, early) {
         // 창을 띄우지 못했으면 먼저 시작한 작업을 취소하고, 임시 파일을 치울 시간을 준다.
         job.lock().unwrap().cancel = true;

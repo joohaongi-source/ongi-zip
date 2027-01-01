@@ -782,9 +782,14 @@ self.message(ui,ctx);});if !open{self.msg.clear()}return}
  pub fn head_start(&mut self)->Option<Job>{
  if !matches!(self.launch.as_ref()?.0.as_str(),"--zip"|"--quick"|"--7z"|"--each"|"--new"|"--here"|"--auto"|"--named")||self.small.is_none(){return None}
  self.prepare();let ctx=egui::Context::default();let (flag,v)=self.launch.take()?;self.open_with(&ctx,&flag,v);
- // 풀기는 목록을 읽은 다음에 시작되므로, 금방 읽히는 파일이면 그것까지 보고 넘긴다.
- let start=Instant::now();while !self.action.is_empty()&&self.task.is_some()&&start.elapsed()<Duration::from_millis(40){std::thread::sleep(Duration::from_millis(1));self.poll(&ctx);}
+ // 풀기는 목록을 읽은 다음에 시작되므로 그것까지 보고 넘긴다. 아주 작은 작업은 여기서 끝난다.
+ let start=Instant::now();while self.task.is_some()&&start.elapsed()<Duration::from_millis(60){std::thread::sleep(Duration::from_millis(1));self.poll(&ctx);}
  self.task.as_ref().map(|t|t.j.clone())
+ }
+ /// 미리 시작한 작업이 벌써 끝났고 물을 것도 보여 줄 것도 없으면 창을 띄울 필요가 없다.
+ pub fn over(&mut self)->bool{
+ if self.small.is_none()||self.launch.is_some()||!self.init{return false}
+ self.poll(&egui::Context::default());self.task.is_none()&&self.dlg.is_empty()&&self.msg.is_empty()
  }
  pub fn draw(&mut self,ctx:&egui::Context){
  self.prepare();let _=self.wake.set(ctx.clone());

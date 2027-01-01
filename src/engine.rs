@@ -71,6 +71,8 @@ pub fn digest(path:&Path,j:&Job)->Result<String>{let f=File::open(path)?;stage(j
 // ── 파일이 많을 때 동시에 처리하는 도우미 ──
 // 이 크기 이하만 여러 개를 함께 처리하고, 큰 파일은 기존처럼 하나씩 처리합니다.
 const SMALL:u64=1<<20;
+/// 계산이 대부분인 조각 작업은 파일을 많이 여는 작업보다 스레드를 더 씁니다.
+fn cores(s:&Settings)->usize{if s.purpose==5{1}else{std::thread::available_parallelism().map_or(1,usize::from).clamp(1,16)}}
 fn workers(s:&Settings)->usize{if s.purpose==5{1}else{std::thread::available_parallelism().map_or(1,usize::from).clamp(1,8)}}
 // work는 여러 스레드에서 실행하고 sink는 호출한 스레드에서 항상 원래 순서대로 실행합니다.
 // batch는 스레드가 한 번에 가져가는 개수입니다.
@@ -226,7 +228,7 @@ fn visit_zip<R:Send>(list:&List,s:&Settings,pw:&str,sel:&BTreeSet<String>,j:&Job
  begin(j,&it.name,if it.size>=HUGE{it.size}else{0});
  let run=|r:&mut dyn Read|->Result<R>{let mut rd=Meter(r.take(it.size.saturating_add(1)),j);let r=work(i,it,&mut rd)?;ensure!(rd.0.limit()==1,"원본 크기 불일치: {}",it.name);j.lock().unwrap().n+=1;Ok(r)};
  if it.size>=HUGE&&workers(s)>1&&e.compression()==zip::CompressionMethod::Deflated&&!e.encrypted(){if let Some(start)=e.data_start(){
-  let job=Joined{file:&file,start,packed:e.compressed_size(),size:e.size(),crc:e.crc32(),threads:workers(s),j};
+  let job=Joined{file:&file,start,packed:e.compressed_size(),size:e.size(),crc:e.crc32(),threads:cores(s),j};
   if job.fits()?{return std::thread::scope(|scope|{let (tx,rx)=std::sync::mpsc::sync_channel(4);scope.spawn(||{let tx=tx;job.run(&tx)});
    let mut r=Handed{rx,now:vec![],at:0,given:0,rest:None,slow:&mut e};let r=run(&mut r);r})}
  }}
@@ -292,7 +294,7 @@ struct Check<'a>{it:&'a Item,start:u64,crc:u32,stored:bool,pieces:&'a [Piece]}
 fn check_pieces(file:&Shared,list:&[Check],s:&Settings,j:&Job)->Result<()>{
  let mut spots=vec![];for (k,c) in list.iter().enumerate(){let mut at=c.start;for (i,p) in c.pieces.iter().enumerate(){spots.push((k,i,at));at+=p.len as u64;}}
  let mut all=crc32fast::Hasher::new();
- ordered(&spots,workers(s),1,j,|&(k,i,at)|{let (c,p)=(&list[k],list[k].pieces[i]);let n=piece_size(c.it.size,i);BENCH.with_borrow_mut(|(raw,_)|{raw.resize(p.len as usize,0);let mut r=file.clone();r.seek(io::SeekFrom::Start(at))?;r.read_exact(raw)?;let mut h=crc32fast::Hasher::new();
+ ordered(&spots,cores(s),1,j,|&(k,i,at)|{let (c,p)=(&list[k],list[k].pieces[i]);let n=piece_size(c.it.size,i);BENCH.with_borrow_mut(|(raw,_)|{raw.resize(p.len as usize,0);let mut r=file.clone();r.seek(io::SeekFrom::Start(at))?;r.read_exact(raw)?;let mut h=crc32fast::Hasher::new();
   let good=if c.stored{h.update(raw);raw.len()==n}else{let mut z=flate2::Decompress::new(false);let mut out=Vec::with_capacity(n+1);let end=z.decompress_vec(raw,&mut out,flate2::FlushDecompress::Sync)?;h.update(&out);
    !matches!(end,flate2::Status::StreamEnd)&&out.len()==n&&z.total_in()==raw.len()as u64};
   ensure!(good&&h.clone().finalize()==p.crc,"결과 검사 실패 · checksum");Ok(h)})},
@@ -490,7 +492,7 @@ fn zip_add<W:Write+Seek>(a:&mut zip::ZipWriter<W>,src:&[Source],s:&Settings,pw:&
  while !left.is_empty(){let mut n=0;let mut bytes=0;while n<left.len()&&n<64&&left[n].size<=SMALL&&bytes<=4*SMALL{bytes+=left[n].size;n+=1;}let(g,rest)=left.split_at(n.max(1));left=rest;
   if n>0{units.push(Unit::Group(g));}else if whole{units.push(Unit::Whole(&g[0]));}else{units.extend((0..g[0].size.div_ceil(PIECE)as usize).map(|i|Unit::Part(k,i)));k+=1;}}
  let mut pieces=Pieces::new();let mut list=vec![];let mut all=crc32fast::Hasher::new();
- ordered(&units,workers(s),1,j,|u|match u{
+ ordered(&units,if large.is_empty(){workers(s)}else{cores(s)},1,j,|u|match u{
   Unit::Group(g)=>{let mut part=zip::ZipWriter::new(io::Cursor::new(vec![]));for x in *g{zip_one(&mut part,x,s,pw,j)?;}Ok(Made::Group(part.finish()?))}
   Unit::Whole(_)=>Ok(Made::Whole),Unit::Part(k,i)=>large[*k].piece(*i)},
  |u,made|{checkpoint(j)?;match (u,made){
@@ -588,8 +590,11 @@ fn single(src:&[Source],out:&Path,s:&Settings,pw:&str,j:&Job)->Result<String>{
  if k=="zip" && s.smart && pw.is_empty() && total<=256<<20 {
   if let Some(smaller)=store_expanded(tmp.path(),j)?{tmp=smaller;}
  }
- stage(j,"마무리하는 중",0,0);tmp.as_file().sync_all()?;let packed=tmp.as_file().metadata()?.len();
- if s.verify&&total>=s.verify_mb.saturating_mul(1<<20){let list=scan(tmp.path(),s,pw,j)?;ensure!(list.total==total,"결과 크기 검증 실패");verify_with(&list,s,pw,j,&pieces)?;}
+ stage(j,"마무리하는 중",0,0);let packed=tmp.as_file().metadata()?.len();
+ // 디스크에 확실히 저장하는 일과 결과 검사를 함께 하고, 둘 다 끝난 뒤에만 완성된 이름을 붙입니다.
+ std::thread::scope(|scope|->Result<()>{let saved=scope.spawn(||tmp.as_file().sync_all());
+  if s.verify&&total>=s.verify_mb.saturating_mul(1<<20){let list=scan(tmp.path(),s,pw,j)?;ensure!(list.total==total,"결과 크기 검증 실패");verify_with(&list,s,pw,j,&pieces)?;stage(j,"마무리하는 중",0,0);}
+  saved.join().map_err(|_|anyhow!("저장 오류"))??;Ok(())})?;
  checkpoint(j)?;tmp.persist_noclobber(out)?;
  let split=String::new();
  Ok(format!("{}개 항목 · {} → {} · 절감 {}\n{}{}",src.len(),human(total),human(packed),ratio(total,packed),out.display(),split))
