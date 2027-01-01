@@ -241,7 +241,7 @@ fn visit_zip<R:Send>(list:&List,s:&Settings,pw:&str,sel:&BTreeSet<String>,j:&Job
  }}
  run(&mut e)};
  let (small,big):(Vec<usize>,Vec<usize>)=(0..list.items.len()).filter(|&i|wanted(&list.items[i],sel)).partition(|&i|list.items[i].size<=SMALL);
- ordered(&small,workers(s),16,j,one,|&i,r|sink(i,r))?;
+ ordered(&small,workers(s),(small.len()/workers(s)/4).clamp(4,50),j,one,|&i,r|sink(i,r))?;
  // 중간 크기는 파일 몇 개를 함께, 아주 큰 파일은 하나씩 처리하되 안에서 조각을 나눕니다.
  let (huge,mid):(Vec<usize>,Vec<usize>)=big.into_iter().partition(|&i|list.items[i].size>=HUGE);
  ordered(&mid,workers(s).min(4),1,j,one,|&i,r|sink(i,r))?;ordered(&huge,1,1,j,one,|&i,r|sink(i,r))
@@ -388,14 +388,16 @@ pub fn extract_as(list:&List,base:&Path,root:Option<&str>,sel:&BTreeSet<String>,
  // 파일마다 자기 백업만 만들고 바꾸므로 함께 처리해도 됩니다. 되돌리기는 모든 스레드가 멈춘 뒤에 합니다.
  // 압축파일 안에 백업과 같은 이름이 있으면 서로 부딪칠 수 있어 하나씩 처리합니다.
  let alone=s.collision==2&&left.iter().any(|&i|list.items[i].name.contains(".ongi-backup"));
- ordered(&left,if alone{1}else{threads},16,j,|&i|{let p=plan[i].as_ref().context("임시 파일 누락")?;let (from,out)=(tree.join(p),near.join(p));begin(j,&list.items[i].name,0);
+ // 한 폴더를 여러 스레드가 함께 고치면 서로 기다리느라 느려지므로 폴더별로 나눠 맡습니다.
+ let groups:Vec<&[usize]>=left.chunk_by(|&a,&b|plan[a].as_deref().map(parent)==plan[b].as_deref().map(parent)).flat_map(|g|g.chunks(128)).collect();
+ ordered(&groups,if alone{1}else{cores(s)},1,j,|g|{for &i in *g{checkpoint(j)?;let p=plan[i].as_ref().context("임시 파일 누락")?;let (from,out)=(tree.join(p),near.join(p));begin(j,&list.items[i].name,0);
  let there=if s.collision==2{match fs::symlink_metadata(&out){Ok(m)=>Some(m),Err(e) if e.kind()==io::ErrorKind::NotFound=>None,Err(e)=>return Err(e.into())}}else{None};
  if let Some(m)=there{ensure!(m.is_file()&&!reparse(&m),"덮어쓸 수 없는 대상입니다");
  let mut backup=out.with_file_name(format!("{}.ongi-backup",leaf(&out)));
  // 이미 백업이 있으면 지우지 않고 번호를 붙여 하나 더 남깁니다.
  match patient(||fs::hard_link(&out,&backup)){Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>{backup=unique(&backup);patient(||fs::hard_link(&out,&backup))?},r=>r?}old.lock().unwrap().push((out.clone(),backup));patient(||fs::rename(&from,&out))?;}
  else{patient(||move_new(&from,&out)).map_err(|e|if e.kind()==io::ErrorKind::AlreadyExists{anyhow!("작업 중 같은 이름의 파일이 생겼습니다")}else{e.into()})?;created.fetch_add(1,SeqCst);}
- j.lock().unwrap().n+=1;Ok(())},|_,_|Ok(()))})();let old=old.into_inner().unwrap();
+ j.lock().unwrap().n+=1;}Ok(())},|_,_|Ok(()))})();let old=old.into_inner().unwrap();
  if let Err(err)=result {for (out,b) in old.into_iter().rev(){let _=fs::rename(b,out);}return Err(err.context(format!("저장 중 중단 · 새로 생성된 파일 {}개를 확인하세요",created.load(SeqCst))))}
  Ok(format!("{count}개 저장 · {skipped}개 제외 · 이전 파일 보존 {}개\n{}",old.len(),base.display()))
 }
