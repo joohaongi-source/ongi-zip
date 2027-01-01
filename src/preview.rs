@@ -53,7 +53,25 @@ pub struct Screen{
  pub small:Option<flow::Work>,fit:Vec2,home:Option<Pos2>,fresh:bool,
  /// 창보다 먼저 시작한 작업이 끝났을 때 깨울 화면.
  wake:Arc<std::sync::OnceLock<egui::Context>>,
+ /// 창이 뜨기 전에 작업이 끝나면 창을 기다리지 않고 바로 마치는 데 필요한 설정. 창이 준비되면 비운다.
+ early:Arc<Mutex<Option<Early>>>,
 }
+pub const REVEAL:Duration=Duration::from_millis(1500);
+struct Early{pack:bool,unpack:bool,after:bool,quit:fn()}
+impl Early{
+ /// 묻거나 보여 줄 것 없이 성공했고, 끝나면 자동으로 닫게 해 둔 작업인지.
+ fn fits(&self,d:&Done)->bool{match d{Done::Extracted(..)=>self.unpack,Done::Packed(..)|Done::Each(_)=>self.pack,_=>false}}
+}
+/// 창을 만드는 중인 다른 스레드를 기다리지 않고 끝낸다. 작업과 임시 파일 정리는 이미 끝난 뒤에만 부른다.
+fn leave(){
+ #[link(name="kernel32")]extern "system"{fn GetCurrentProcess()->isize;fn TerminateProcess(h:isize,code:u32)->i32;}
+ // SAFETY: 이 프로그램 자신만 끝낸다.
+ unsafe{TerminateProcess(GetCurrentProcess(),0);}
+}
+/// 결과를 탐색기에서 열거나, 이미 열려 있는 탐색기에서 골라 준다.
+fn show_result(d:&Done,after:bool){match d{
+ Done::Extracted(p,found,_)=>if after{open_found(p,found)}else if !cfg!(test){reveal::later(found.clone())},
+ Done::Packed(p,..)|Done::Each(p) if after=>open_folder(parent(p)),_=>()}}
 /// 지금 속도라면 창을 띄우기 전에 끝날 작업인지. 사람이 기다림을 느끼기 전인 0.45초까지만 본다.
 fn soon(p:&Progress,spent:Duration)->bool{
  const START:Duration=Duration::from_millis(60);const LAST:Duration=Duration::from_millis(450);
@@ -209,8 +227,11 @@ impl Screen{
  if let Some(p)=v.pop(){self.load(ctx,p,String::new());}
  }
  fn start(&mut self,ctx:&egui::Context,work:impl FnOnce(&Job)->Result<Done>+Send+'static){
- if self.task.is_some(){return}self.note.clear();let j=job();let c=j.clone();let ctx=ctx.clone();let wake=self.wake.clone();let(tx,rx)=mpsc::channel();
- std::thread::spawn(move||{let r=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||work(&c))).unwrap_or_else(|_|Err(anyhow::anyhow!("작업 처리 오류 · 원본을 확인하세요")));let _=tx.send(r);wake.get().unwrap_or(&ctx).request_repaint();});
+ if self.task.is_some(){return}self.note.clear();let j=job();let c=j.clone();let ctx=ctx.clone();let wake=self.wake.clone();let early=self.early.clone();let(tx,rx)=mpsc::channel();
+ std::thread::spawn(move||{let r=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||work(&c))).unwrap_or_else(|_|Err(anyhow::anyhow!("작업 처리 오류 · 원본을 확인하세요")));
+  // 잠금을 쥔 채 마치므로, 그사이 창이 나타나지 않는다.
+  if let (Ok(d),Some(e))=(&r,&*early.lock().unwrap()){if e.fits(d){show_result(d,e.after);reveal::finish(REVEAL);(e.quit)();}}
+  let _=tx.send(r);wake.get().unwrap_or(&ctx).request_repaint();});
  self.task=Some(Task{rx,j,start:Instant::now(),hidden:false});
  }
  fn save(&mut self){if let Err(e)=self.cfg.save(){self.msg=format!("설정 저장 실패 · {e}");}}
@@ -234,15 +255,16 @@ impl Screen{
  let retry=self.pending.take();let back=std::mem::take(&mut self.back);
  // 물어서 받은 암호가 맞았으면, 열려 있는 같은 파일에서는 다시 묻지 않는다.
  if let (Ok(_),Some(v),Some(l))=(&r,&retry,&self.list){if v.asked&&v.path==l.path{self.key=v.pw.clone();}}
+ if let Ok(d)=&r{show_result(d,self.after);}
  match r{
  Ok(Done::Opened(l,pw))=>{self.accept(l,pw);self.dlg=if self.ended.is_some(){"작업 완료"}else{""};let a=std::mem::take(&mut self.action);if !a.is_empty(){self.command(ctx,&a)}}
  Ok(Done::Viewed)=>(),
  Ok(Done::Ready)=>self.note="암호를 확인했습니다. 다시 끌어다 놓으면 풀립니다.".into(),
  Ok(Done::Message(x))=>self.msg=x,
  // 성공은 팝업 없이 아래 상태 줄에만 남긴다. 우클릭 작업은 설정에 따라 바로 닫는다.
- Ok(Done::Packed(p,pw,x))=>{self.last=Some(parent(&p).into());if self.after{open_folder(parent(&p))}self.announce(true,"압축을 마쳤습니다.",leaf(&p),parent(&p).into());if !self.finish(ctx,self.cfg.close_pack)&&self.small.is_none(){let note=format!("압축 완료 · {} · {}",leaf(&p),x.lines().next().unwrap_or_default());self.load(ctx,p,pw);self.note=note;}}
- Ok(Done::Each(p))=>{self.last=Some(parent(&p).into());if self.after{open_folder(parent(&p))}self.announce(true,"각각 압축을 마쳤습니다.",leaf(parent(&p)),parent(&p).into());self.finish(ctx,self.cfg.close_pack);self.note="각각 압축 완료".into();}
- Ok(Done::Extracted(p,found,x))=>{self.last=Some(p.clone());if self.after{open_found(&p,&found)}else if !cfg!(test){reveal::later(found.clone())}self.announce(false,"압축 풀기를 마쳤습니다.",x.lines().next().unwrap_or_default().into(),p.clone());self.finish(ctx,self.cfg.close_unpack);self.note=format!("풀기 완료 · {} · {}",x.lines().next().unwrap_or_default().replace(" · 0개 제외","").replace(" · 이전 파일 보존 0개",""),flow::tail(&p,34));self.found=Some((self.note.clone(),p,found));}
+ Ok(Done::Packed(p,pw,x))=>{self.last=Some(parent(&p).into());self.announce(true,"압축을 마쳤습니다.",leaf(&p),parent(&p).into());if !self.finish(ctx,self.cfg.close_pack)&&self.small.is_none(){let note=format!("압축 완료 · {} · {}",leaf(&p),x.lines().next().unwrap_or_default());self.load(ctx,p,pw);self.note=note;}}
+ Ok(Done::Each(p))=>{self.last=Some(parent(&p).into());self.announce(true,"각각 압축을 마쳤습니다.",leaf(parent(&p)),parent(&p).into());self.finish(ctx,self.cfg.close_pack);self.note="각각 압축 완료".into();}
+ Ok(Done::Extracted(p,found,x))=>{self.last=Some(p.clone());self.announce(false,"압축 풀기를 마쳤습니다.",x.lines().next().unwrap_or_default().into(),p.clone());self.finish(ctx,self.cfg.close_unpack);self.note=format!("풀기 완료 · {} · {}",x.lines().next().unwrap_or_default().replace(" · 0개 제외","").replace(" · 이전 파일 보존 0개",""),flow::tail(&p,34));self.found=Some((self.note.clone(),p,found));}
  Ok(Done::Risk(p,names))=>self.warn(p,names),
  Ok(Done::Image(name,img))=>self.texture=Some((name,ctx.load_texture("사진",img,TextureOptions::LINEAR))),
  Err(e)if flow::cancelled(&e)=>{let quit=self.oneshot;self.step_back(back);if quit{ctx.send_viewport_cmd(ViewportCommand::Close);}self.note="작업을 취소했습니다.".into();}
@@ -664,6 +686,10 @@ self.message(ui,ctx);});if !open{self.msg.clear()}return}
  if self.small.is_none()||self.launch.is_some()||!self.init{return false}
  self.poll(&egui::Context::default());self.task.is_none()&&self.dlg.is_empty()&&self.msg.is_empty()
  }
+ /// 창을 만들기 시작하기 직전에 부른다. 창이 준비되기 전에 작업이 끝나면 그 자리에서 프로그램을 마친다.
+ pub fn may_leave(&mut self){if self.small.is_some()&&self.oneshot{*self.early.lock().unwrap()=Some(Early{pack:self.cfg.close_pack,unpack:self.cfg.close_unpack,after:self.after,quit:leave});}}
+ /// 창이 준비되었으니 지금부터는 창이 결과를 맡는다.
+ pub fn stay(&mut self){*self.early.lock().unwrap()=None;}
  pub fn draw(&mut self,ctx:&egui::Context){
  self.prepare();let _=self.wake.set(ctx.clone());
  if let Some((flag,v))=self.launch.take(){self.open_with(ctx,&flag,v);}

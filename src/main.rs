@@ -58,11 +58,13 @@ fn main() -> eframe::Result<()> {
     screen.small = small;
     let early = if output.is_none() { screen.head_start() } else { None };
     // 창은 닫혔거나 뜨지 않았고, 탐색기에서 결과를 골라 주는 일만 잠깐 기다린다.
-    let reveal = || reveal::finish(std::time::Duration::from_millis(1500));
+    let reveal = || reveal::finish(preview::REVEAL);
     if screen.over() { reveal(); return Ok(()) }
+    screen.may_leave();
     let over = std::rc::Rc::new(std::cell::Cell::new(false));
     let told = over.clone();
     let shown = eframe::run_native("ONGI ZIP  ·  온기집", options, Box::new(move |cc| {
+        screen.stay();
         // 창을 준비하는 사이에 끝났으면 빈 창을 잠깐 보여 주지 않고 바로 마친다.
         if screen.over() { told.set(true); return Err("작업을 마쳤습니다".into()) }
         let ctx = &cc.egui_ctx;

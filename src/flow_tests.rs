@@ -359,3 +359,18 @@ fn 금방_끝날_작업만_창을_미룬다(){
  assert!(soon(&p("압축 중",0),ms(30)));assert!(soon(&p("압축 중",50),ms(100)));assert!(!soon(&p("압축 중",5),ms(100)));
  assert!(soon(&p("무결성 검사",0),ms(300)));assert!(soon(&p("목록 읽기",0),ms(300)));assert!(soon(&p("대상 분석",0),ms(100)));assert!(!soon(&p("대상 분석",0),ms(130)));assert!(!soon(&p("무결성 검사",99),ms(460)));assert!(!soon(&Progress::default(),ms(70)));
 }
+#[test]
+#[allow(non_snake_case)]
+fn 창이_뜨기_전에_끝난_작업은_창을_기다리지_않고_마친다(){
+ static LEFT:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);fn quit(){LEFT.fetch_add(1,Ordering::SeqCst);}
+ let d=temp();let f=put(d.path(),"글.txt",b"1");let z=zip_of(d.path(),"자료.zip",&[("가.txt",b"1")],"");
+ let locked=zip_of(d.path(),"잠김.zip",&[("가.txt",b"1")],"pw");let risky=zip_of(d.path(),"실행.zip",&[("a.exe",b"1")],"");
+ let open=Settings{close_pack:false,close_unpack:false,..Default::default()};
+ // 성공했고 자동으로 닫게 해 둔 것만 바로 마친다. 물을 것, 보여 줄 것, 실패는 창이 맡는다.
+ for (cfg,flag,p,stay,n) in [(Settings::default(),"--zip",&f,false,1),(Settings::default(),"--named",&z,false,1),(Settings::default(),"--zip",&f,true,0),
+  (open.clone(),"--zip",&f,false,0),(open,"--named",&z,false,0),(Settings::default(),"--here",&locked,false,0),(Settings::default(),"--named",&risky,false,0)]{
+  LEFT.store(0,Ordering::SeqCst);let mut s=screen(cfg,flag,&[p]);s.prepare();let (flag,v)=s.launch.take().unwrap();
+  s.oneshot=true;s.may_leave();if let Some(e)=&mut *s.early.lock().unwrap(){e.quit=quit;}if stay{s.stay();}
+  s.open_with(&egui::Context::default(),&flag,v);drive(&mut s);assert_eq!(LEFT.load(Ordering::SeqCst),n,"{flag} {} {stay}",p.display());
+ }
+}
