@@ -336,3 +336,18 @@ fn 압축파일_검사는_결과를_보여_주고_확인하면_끝난다(){
  let mut s=screen(Settings::default(),"--test",&[&z]);assert!(!drive(&mut s));assert!(s.msg.contains("검사 통과"),"{}",s.msg);
  s.msg.clear();assert!(drive(&mut s));
 }
+#[test]
+#[allow(non_snake_case)]
+fn 바로_하는_작업은_창보다_먼저_시작한다(){
+ let d=temp();let f=put(d.path(),"글.txt",b"1");let z=zip_of(d.path(),"자료.zip",&[("가.txt",b"1"),("나.txt",b"2")],"");
+ for (flag,p) in [("--zip",&f),("--named",&z)]{
+  let mut s=screen(Settings::default(),flag,&[p]);let j=s.head_start().unwrap();assert!(s.launch.is_none());
+  let t=Instant::now();while std::sync::Arc::strong_count(&j)>2{assert!(t.elapsed()<Duration::from_secs(10));thread::sleep(Duration::from_millis(2));}
+  assert!(drive(&mut s));quiet(&s);
+ }
+ assert!(d.path().join("글.zip").exists());assert_eq!(files(&d.path().join("자료")),["가.txt","나.txt"]);
+ // 먼저 물어야 하는 것은 창이 뜬 뒤에 그대로 묻는다.
+ for flag in ["--setup","--choose","--test",""]{let mut s=screen(Settings::default(),flag,&[&z]);assert!(s.head_start().is_none()&&s.task.is_none()&&s.launch.is_some());}
+ let locked=zip_of(d.path(),"잠김.zip",&[("가.txt",b"1")],"pw");let mut s=screen(Settings::default(),"--here",&[&locked]);s.head_start();assert!(!drive(&mut s));assert_eq!(s.dlg,"암호로 열기");
+ let risky=zip_of(d.path(),"실행.zip",&[("a.exe",b"1")],"");let mut s=screen(Settings::default(),"--named",&[&risky]);s.head_start();assert!(!drive(&mut s));assert_eq!(s.dlg,"실행 파일 주의");assert!(!d.path().join("실행").exists());
+}

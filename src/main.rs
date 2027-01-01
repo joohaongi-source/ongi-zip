@@ -50,7 +50,11 @@ fn main() -> eframe::Result<()> {
             builder.with_activate_ignoring_other_apps(false);
         })); }
     }
-    eframe::run_native("ONGI ZIP  ·  온기집", options, Box::new(move |cc| {
+    let mut screen = preview::Screen::default();
+    screen.launch = launch.take();
+    screen.small = small;
+    let early = if output.is_none() { screen.head_start() } else { None };
+    let shown = eframe::run_native("ONGI ZIP  ·  온기집", options, Box::new(move |cc| {
         let ctx = &cc.egui_ctx;
         let mut fonts = FontDefinitions::default();
         // 한글 글꼴은 설치된 시스템 글꼴을 읽어 사용하며 별도로 배포하지 않습니다.
@@ -77,14 +81,20 @@ fn main() -> eframe::Result<()> {
         }
         fonts.families.insert(FontFamily::Name("ongi-bold".into()), strong);
         ctx.set_fonts(fonts);
-        let mut screen = preview::Screen::default();
-        screen.launch = launch.take();
-        screen.small = small;
         Ok(Box::new(Review { screen, output, frames: 0,
             #[cfg(windows)]
             lettering: Default::default(),
         }))
-    }))
+    }));
+    if let (Err(_), Some(job)) = (&shown, early) {
+        // 창을 띄우지 못했으면 먼저 시작한 작업을 취소하고, 임시 파일을 치울 시간을 준다.
+        job.lock().unwrap().cancel = true;
+        for _ in 0..500 {
+            if std::sync::Arc::strong_count(&job) == 1 { break }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    shown
 }
 
 struct Review {
