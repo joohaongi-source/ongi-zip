@@ -356,8 +356,8 @@ fn 바로_하는_작업은_창보다_먼저_시작한다(){
 #[allow(non_snake_case)]
 fn 금방_끝날_작업만_창을_미룬다(){
  let ms=Duration::from_millis;let p=|title:&str,done:u64|Progress{title:title.into(),done,total:100,..Default::default()};
- assert!(soon(&p("압축 중",0),ms(30)));assert!(soon(&p("압축 중",50),ms(100)));assert!(!soon(&p("압축 중",5),ms(100)));
- assert!(soon(&p("무결성 검사",0),ms(300)));assert!(soon(&p("목록 읽기",0),ms(300)));assert!(soon(&p("대상 분석",0),ms(100)));assert!(!soon(&p("대상 분석",0),ms(130)));assert!(!soon(&p("무결성 검사",99),ms(460)));assert!(!soon(&Progress::default(),ms(70)));
+ assert!(soon(&p("압축 중",0),ms(150)));assert!(soon(&p("압축 중",50),ms(500)));assert!(!soon(&p("압축 중",5),ms(250)));assert!(!soon(&p("압축 중",99),ms(1250)));
+ assert!(soon(&p("무결성 검사",0),ms(900)));assert!(soon(&p("목록 읽기",0),ms(900)));assert!(soon(&p("대상 분석",0),ms(300)));assert!(!soon(&p("대상 분석",0),ms(450)));assert!(!soon(&p("무결성 검사",99),ms(1250)));assert!(!soon(&Progress::default(),ms(250)));
 }
 #[test]
 #[allow(non_snake_case)]
