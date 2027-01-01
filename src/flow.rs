@@ -89,6 +89,34 @@ fn numbered(dir:&Path,base:&str,k:&str)->PathBuf{
  let first=dir.join(format!("{base}.{k}"));if !first.exists(){return first}
  (2..1_000_000).map(|n|dir.join(format!("{base} ({n}).{k}"))).find(|p|!p.exists()).unwrap_or(first)
 }
+/// 풀 곳. root는 맨 위 폴더에 붙일 새 이름, found는 다 풀고 나서 보여 줄 결과다.
+#[derive(Clone,Debug,Default)]
+pub struct Spot{pub out:PathBuf,pub root:Option<String>,pub found:Vec<PathBuf>}
+/// 이미 있는 폴더면 이름 끝에 번호를 붙인다. 폴더 이름의 점은 확장자가 아니므로 그대로 둔다.
+pub fn free_folder(p:&Path)->PathBuf{
+ if !p.exists(){return p.into()}let name=leaf(p);
+ (2..1_000_000).map(|n|parent(p).join(format!("{name} ({n})"))).find(|p|!p.exists()).unwrap_or(p.into())
+}
+/// 어디에 풀지 정한다. 이름이 같으면 '둘 다 보관'일 때는 있던 폴더에 섞지 않고 "(2)" 폴더를 만든다.
+/// 건너뛰기나 덮어쓰기를 고른 사람은 있던 폴더에 이어서 풀려는 것이므로 그 폴더를 그대로 쓴다.
+pub fn spot(l:&List,sel:&BTreeSet<String>,base:&Path,mode:usize,s:&Settings)->Spot{
+ let both=s.collision==0;let out=destination(l,base,mode);
+ if out!=base{let out=if both{free_folder(&out)}else{out};return Spot{found:vec![out.clone()],out,root:None}}
+ let mut tops=std::collections::BTreeMap::<&str,bool>::new();
+ for it in l.items.iter().filter(|x|wanted(x,sel)){let (top,dir)=it.name.split_once('/').map_or((it.name.as_str(),it.dir),|x|(x.0,true));*tops.entry(top).or_default()|=dir;}
+ if let (Some((name,true)),1)=(tops.first_key_value(),tops.len()){let p=base.join(name);
+  if both&&sel.is_empty()&&p.exists(){let q=free_folder(&p);return Spot{out,root:Some(leaf(&q)),found:vec![q]}}}
+ let found=tops.into_iter().map(|(n,dir)|{let p=base.join(n);if both&&!dir{unique(&p)}else{p}}).collect();
+ Spot{out,root:None,found}
+}
+/// 결과를 보려면 열 폴더. 폴더 하나면 그 안, 아니면 결과가 놓인 폴더다.
+pub fn home(found:&[PathBuf],out:&Path)->PathBuf{match found{
+ [one] if one.is_dir()=>one.clone(),[one,..] if parent(one).is_dir()=>parent(one).into(),_=>out.into()}}
+/// 긴 경로는 찾는 데 필요한 뒤쪽을 남긴다.
+pub fn tail(p:&Path,most:usize)->String{
+ let t=p.display().to_string();let t=t.strip_prefix(r"\\?\").unwrap_or(&t).to_owned();let n=t.chars().count();
+ if n<=most{t}else{format!("…{}",t.chars().skip(n-most).collect::<String>())}
+}
 /// GZ처럼 파일 하나만 담는 형식으로는 묶음을 만들 수 없어 ZIP을 쓴다.
 pub fn holds(paths:&[PathBuf],k:&str)->String{
  let one=paths.len()==1&&paths[0].is_file();
@@ -160,6 +188,8 @@ fn reason(e:&anyhow::Error)->(String,String){
  if is(&["용량 제한","용량 한도"]){return pair("압축을 푼 크기가 설정한 제한보다 큽니다.","믿을 수 있는 파일이면 환경설정(F5) → 보안 설정에서 해제 용량 제한을 늘리세요.")}
  if needs_password(e,false,false)||is(&["password required","provided password"]){return pair("암호가 필요하거나 입력한 암호가 맞지 않습니다.","압축파일을 하나만 열어 암호를 정확히 입력하세요. 대소문자와 한/영 상태도 확인하세요.")}
  if is(&["대상 이름 중복","결과 이름 충돌"]){return pair("한 묶음 안에 같은 이름이 있습니다.","이름을 바꾸거나 각각 압축을 사용하세요. 풀 때는 빈 폴더에 풀어 보세요.")}
+ if is(&["나눠진 rar"]){return (text.lines().next().unwrap_or_default().into(),"나눠진 조각을 모두 같은 폴더에 두고 이름을 바꾸지 마세요. 그다음 첫 번째 조각을 여세요.".into())}
+ if is(&["메모리가 모자"]){return pair("이 압축파일을 풀 메모리가 모자랍니다.","다른 프로그램을 닫고 다시 시도하세요.")}
  if is(&["링크","연결 또는 잘못된 폴더","위험하거나 지원하지 않는 경로"]){return pair("보호를 위해 막은 폴더 연결이나 위험한 파일 이름이 있습니다.","일반 폴더에 저장하고, 압축파일의 출처를 확인하세요.")}
  if is(&["미지원","지원하지 않는","unsupported"]){return pair("지원하지 않는 압축 방식입니다.","파일을 만든 프로그램으로 풀거나 ZIP으로 다시 받아 주세요.")}
  if damaged(&t){return pair("압축파일이 손상됐거나 끝까지 받지 못했습니다.","파일을 다시 내려받거나 보낸 사람에게 다시 요청하세요.")}

@@ -60,6 +60,7 @@ fn judge(e:&Error,path:&Path,pw:&str)->Option<Kind>{
  (broken&&!pw.is_empty()&&encrypted(path,pw)).then_some(Kind::Unsure)
 }
 fn encrypted(path:&Path,pw:&str)->bool{
+ if crate::engine::kind(path)=="rar"{return crate::rar::locked(path)}
  let Ok(f)=File::open(path)else{return false};
  if crate::engine::kind(path)=="7z"{
   sz::ArchiveReader::new(f,sz::Password::from(pw)).is_ok_and(|a|(0..a.archive().files.len()).any(|i|a.archive().is_file_encrypted(i)))

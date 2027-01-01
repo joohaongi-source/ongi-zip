@@ -8,11 +8,14 @@ mod appearance;
 #[cfg(windows)]
 mod native_text;
 mod legacy;
+mod rar;
+mod iso;
 mod password;
 mod shell;
 mod deploy;
 mod open_item;
 mod drag_out;
+mod reveal;
 #[cfg(debug_assertions)] mod qa;
 
 fn main() -> eframe::Result<()> {
@@ -50,7 +53,7 @@ fn main() -> eframe::Result<()> {
             builder.with_activate_ignoring_other_apps(false);
         })); }
     }
-    eframe::run_native("ONGI ZIP  ·  온기집", options, Box::new(move |cc| {
+    let result = eframe::run_native("ONGI ZIP  ·  온기집", options, Box::new(move |cc| {
         let ctx = &cc.egui_ctx;
         let mut fonts = FontDefinitions::default();
         // 한글 글꼴은 설치된 시스템 글꼴을 읽어 사용하며 별도로 배포하지 않습니다.
@@ -84,7 +87,10 @@ fn main() -> eframe::Result<()> {
             #[cfg(windows)]
             lettering: Default::default(),
         }))
-    }))
+    }));
+    // 창은 이미 닫혔고, 탐색기에서 결과를 골라 주는 일만 잠깐 기다린다.
+    reveal::finish(std::time::Duration::from_millis(1500));
+    result
 }
 
 struct Review {

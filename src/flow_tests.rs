@@ -3,25 +3,25 @@ use super::*;
 use crate::flow;
 use std::thread;
 
-fn temp()->tempfile::TempDir{tempfile::tempdir().unwrap()}
+pub(super) fn temp()->tempfile::TempDir{tempfile::tempdir().unwrap()}
 fn put(dir:&Path,name:&str,body:&[u8])->PathBuf{
  let p=dir.join(name);fs::create_dir_all(parent(&p)).unwrap();fs::write(&p,body).unwrap();p
 }
 fn names(p:&Path)->Vec<String>{
  let mut v:Vec<_>=scan(p,&Settings::default(),"",&job()).unwrap().items.into_iter().filter(|x|!x.dir).map(|x|x.name).collect();v.sort();v
 }
-fn files(dir:&Path)->Vec<String>{
+pub(super) fn files(dir:&Path)->Vec<String>{
  let mut v:Vec<_>=fs::read_dir(dir).unwrap().map(|f|f.unwrap().file_name().into_string().unwrap()).collect();v.sort();v
 }
-fn zip_of(dir:&Path,name:&str,items:&[(&str,&[u8])],pw:&str)->PathBuf{
+pub(super) fn zip_of(dir:&Path,name:&str,items:&[(&str,&[u8])],pw:&str)->PathBuf{
  let src=temp();let v:Vec<_>=items.iter().map(|(n,b)|put(src.path(),n,b)).collect();
  let out=dir.join(name);create(&v,&out,&Settings::default(),pw,&job()).unwrap();out
 }
-fn screen(cfg:Settings,flag:&str,paths:&[&Path])->Screen{
+pub(super) fn screen(cfg:Settings,flag:&str,paths:&[&Path])->Screen{
  Screen{init:true,small:flow::small(flag,&cfg),cfg,launch:Some((flag.into(),paths.iter().map(|p|p.to_path_buf()).collect())),..Default::default()}
 }
 /// 작업이 멈출 때까지 화면을 돌리고, 프로그램이 스스로 닫혔는지 알려 준다.
-fn drive(s:&mut Screen)->bool{
+pub(super) fn drive(s:&mut Screen)->bool{
  let ctx=egui::Context::default();
  let mut fonts=FontDefinitions::default();
  let base=fonts.families[&FontFamily::Proportional].clone();
@@ -35,7 +35,7 @@ fn drive(s:&mut Screen)->bool{
   assert!(start.elapsed()<Duration::from_secs(30),"작업이 끝나지 않음");thread::sleep(Duration::from_millis(5));
  }
 }
-fn quiet(s:&Screen){assert_eq!((s.msg.as_str(),s.dlg),("",""),"팝업이 없어야 함");}
+pub(super) fn quiet(s:&Screen){assert_eq!((s.msg.as_str(),s.dlg),("",""),"팝업이 없어야 함");}
 
 #[test]
 #[allow(non_snake_case)]
@@ -305,7 +305,7 @@ fn 작업창_옵션은_환경설정에_남고_압축과_풀기를_구별한다()
  for (flag,p) in [("--zip",&f),("--here",&z)]{
   let mut s=screen(Settings::default(),flag,&[p]);s.launch=None;s.small_start();s.oneshot=true;
   let (tx,rx)=mpsc::channel::<()>();let to=d.path().to_path_buf();let pack=flag=="--zip";
-  s.start(&ctx,move|_|{let _=rx.recv();Ok(if pack{Done::Packed(to.join("x.zip"),String::new(),String::new())}else{Done::Extracted(to,String::new())})});
+  s.start(&ctx,move|_|{let _=rx.recv();Ok(if pack{Done::Packed(to.join("x.zip"),String::new(),String::new())}else{Done::Extracted(to,vec![],String::new())})});
   tap(&ctx,&mut s,"끝나면 폴더 열기");tap(&ctx,&mut s,"끝나면 자동으로 닫기");
   let c=Settings::load();
   if pack{assert!(c.open_pack&&!c.close_pack&&!c.open&&c.close_unpack)}else{assert!(c.open&&!c.close_unpack)}

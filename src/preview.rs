@@ -2,7 +2,7 @@ use eframe::egui::{self,*};
 use crate::engine::*;
 use crate::appearance as look;
 use crate::flow;
-use crate::{open_item,drag_out};
+use crate::{open_item,drag_out,reveal};
 use crate::password::{self,Ask};
 use std::{path::{Path,PathBuf},sync::{Arc,Mutex,atomic::{AtomicBool,Ordering},mpsc},collections::{BTreeSet},time::{Instant,Duration},process::Command,fs,io::Read};
 use anyhow::{Result,ensure};
@@ -24,7 +24,7 @@ const KEYS:&[(&str,Key,bool,bool,&str)]=&[
 const DUPS:[&str;3]=["둘 다 보관","건너뛰기","백업 후 덮어쓰기"];
 const ENC:[&str;5]=["자동 · UTF-8 / CP949","한국어 CP949","일본어 Shift-JIS","중국어 GBK","ZIP 기본 해석"];
 type Sel=BTreeSet<String>;
-enum Done{Viewed,Ready,Each(PathBuf),Risk(Plan,Vec<String>),Opened(List,String),Message(String),Packed(PathBuf,String,String),Extracted(PathBuf,String),Image(String,ColorImage)}
+enum Done{Viewed,Ready,Each(PathBuf),Risk(Plan,Vec<String>),Opened(List,String),Message(String),Packed(PathBuf,String,String),Extracted(PathBuf,Vec<PathBuf>,String),Image(String,ColorImage)}
 /// 암호를 받은 뒤 같은 작업을 다시 실행하기 위해 보관한다. skip은 암호가 걸린 묶음을 빼고 끝내라는 표시다.
 struct Retry{path:PathBuf,note:String,pw:String,asked:bool,focus:bool,skip:Option<Arc<AtomicBool>>,work:Arc<dyn Fn(&Job,&str)->Result<Done>+Send+Sync>}
 /// 자동 닫기를 껐을 때 남는 완료 창의 내용. quit이면 창을 닫을 때 프로그램도 끝낸다.
@@ -42,6 +42,8 @@ pub struct Screen{
  pub tug:bool,let_go:Option<Pos2>,asking:bool,cleared:Sel,ended:Option<Ended>,shown:std::cell::RefCell<Option<(RowKey,Arc<Vec<Item>>)>>,
  pub launch:Option<(String,Vec<PathBuf>)>,note:String,risk:Vec<String>,plan:Option<Plan>,oneshot:bool,jump:Option<usize>,
  /// 메뉴 제목과 펼친 목록의 위치, 그리고 메뉴에서 왼쪽 버튼을 누르고 있는지.
+ /// Shift로 여러 개를 고를 때의 시작 항목. 그리고 마지막으로 푼 결과와 그때의 안내문.
+ mark:Option<String>,auto_at:Option<(Arc<List>,String,usize,String)>,found:Option<(String,PathBuf,Vec<PathBuf>)>,
  bars:Vec<Rect>,drop:Option<Rect>,holding:bool,shut:bool,
  /// 우클릭으로 실행돼 작은 작업창만 띄울 때의 작업과 마지막으로 맞춘 창 크기.
  pub small:Option<flow::Work>,fit:Vec2,home:Option<Pos2>,fresh:bool,
@@ -52,6 +54,11 @@ fn choose(ui:&mut Ui,id:&str,value:&mut usize,labels:&[&str]){
 }
 fn field(ui:&mut Ui,s:&str,v:&mut String){ui.horizontal(|ui|{ui.label(s);ui.add(TextEdit::singleline(v).desired_width(ui.available_width()));});}
 fn open_folder(p:&Path){if p.is_dir(){let _=Command::new("explorer.exe").arg(p).spawn();}}
+/// 결과를 탐색기로 연다. 파일 하나면 그 파일을 고른 채로 연다.
+fn open_found(home:&Path,found:&[PathBuf]){
+ use std::os::windows::process::CommandExt;
+ match found{[one] if one.is_file()=>{let _=Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"",one.display())).spawn();},_=>open_folder(home)}
+}
 fn dialog()->FileDialog{FileDialog::new().add_filter("압축파일",OPEN).add_filter("모든 파일",&["*"])}
 fn short(n:&str)->&str{n.rsplit('/').next().unwrap_or(n)}
 /// 저장 창에서 고른 이름에 확장자를 채우고, 이미 있는 이름이면 번호를 붙인다.
@@ -79,15 +86,20 @@ struct Plan{list:Option<Arc<List>>,files:Vec<PathBuf>,out:PathBuf,sel:Sel,cfg:Se
  /// 경고를 이미 보여 준 압축파일 (여러 개를 풀 때만 사용)
  known:Vec<PathBuf>,
  /// 여러 압축파일을 각자 위치에 풀 때의 방식. 없으면 out 아래 이름 폴더에 푼다.
- mode:Option<usize>}
+ mode:Option<usize>,
+ /// 맨 위 폴더의 새 이름과, 다 풀고 보여 줄 결과.
+ root:Option<String>,found:Vec<PathBuf>}
 impl Plan{
- fn place(&self,l:&List)->PathBuf{match self.mode{
-  Some(m)=>destination(l,&base_of(&l.path,&self.cfg,m),m),
-  None=>unique(&destination(l,&self.out,2))}}
+ fn place(&self,l:&List)->flow::Spot{match self.mode{
+  Some(m)=>flow::spot(l,&self.sel,&base_of(&l.path,&self.cfg,m),m,&self.cfg),
+  None=>{let out=flow::free_folder(&destination(l,&self.out,2));flow::Spot{found:vec![out.clone()],out,root:None}}}}
+ fn at(mut self,s:flow::Spot)->Self{self.out=s.out;self.root=s.root;self.found=s.found;self}
 }
 fn base_of(p:&Path,s:&Settings,mode:usize)->PathBuf{if mode==0||s.dest.is_empty(){parent(p).into()}else{PathBuf::from(&s.dest)}}
+/// 작업 중에 푸는 곳을 보여 준다.
+fn tell(j:&Job,out:&Path,found:&[PathBuf]){let p=if let [one]=found{one}else{out};j.lock().unwrap().detail=format!("푸는 곳   {}",flow::tail(p,52));}
 /// 여러 압축파일 풀기의 진행 상태. 암호가 필요한 것은 뒤로 미루고 나머지를 먼저 푼다.
-struct Batch{left:Vec<(PathBuf,Option<(List,String)>)>,bad:Vec<(PathBuf,anyhow::Error)>,done:usize,last:PathBuf}
+struct Batch{left:Vec<(PathBuf,Option<(List,String)>)>,bad:Vec<(PathBuf,anyhow::Error)>,done:usize,found:Vec<PathBuf>}
 impl Batch{
  fn run(&mut self,p:&Plan,pw:&str,skip:bool,j:&Job)->Result<Done>{
  let s=&p.cfg;let mut ask=None;let mut locked=vec![];let mut ready=vec![];let mut names=vec![];
@@ -102,14 +114,15 @@ impl Batch{
   p.files=ready.into_iter().map(|x|x.0).chain(locked.into_iter().map(|x|x.0)).chain(self.bad.drain(..).map(|x|x.0)).collect();return Ok(Done::Risk(p,names))}
  // 2. 푼다. 파일마다 암호가 다를 수 있어 목록을 연 암호와 방금 받은 암호를 차례로 써 본다.
  for (f,l,q) in ready{let to=p.place(&l);
-  let go=|pw:&str|password::need(&l,&p.sel,pw).and_then(|_|flow::room(&l,&p.sel,&to)).and_then(|_|extract(&l,&to,&p.sel,s,pw,j)).map_err(|e|password::mark(e,&f,pw));
+  tell(j,&flow::home(&to.found,&to.out),&to.found);
+  let go=|pw:&str|password::need(&l,&p.sel,pw).and_then(|_|flow::room(&l,&p.sel,&to.out)).and_then(|_|extract_as(&l,&to.out,to.root.as_deref(),&p.sel,s,pw,j)).map_err(|e|password::mark(e,&f,pw));
   let mut r=go(&q);if q!=pw&&r.as_ref().is_err_and(|e|e.downcast_ref::<Ask>().is_some()){r=go(pw)}
-  match r{Ok(_)=>{self.done+=1;if p.mode.is_some(){self.last=to}}
+  match r{Ok(_)=>{self.done+=1;self.found.extend(to.found)}
    Err(e)if flow::cancelled(&e)=>return Err(e),
    Err(e)if e.downcast_ref::<Ask>().is_some()&&!skip=>{ask.get_or_insert(e);locked.push((f,Some((l,q))));}
    Err(e)=>self.bad.push((f,e))}}
  self.left=locked;if let Some(e)=ask{return Err(e)}
- flow::partial(p.files.len(),self.bad.drain(..).map(|(f,e)|(leaf(&f),e)).collect())?;Ok(Done::Extracted(self.last.clone(),format!("압축파일 {}개",self.done)))
+ flow::partial(p.files.len(),self.bad.drain(..).map(|(f,e)|(leaf(&f),e)).collect())?;Ok(Done::Extracted(flow::home(&self.found,&p.out),self.found.clone(),format!("압축파일 {}개",self.done)))
  }
 }
 impl Screen{
@@ -123,11 +136,11 @@ impl Screen{
   let l=l.clone();
   self.start_pw(ctx,l.path.clone(),p.pw.clone(),move|j,pw|{
    password::need(&l,&p.sel,pw)?;flow::room(&l,&p.sel,&p.out)?;
-   let m=extract(&l,&p.out,&p.sel,&p.cfg,pw,j)?;Ok(Done::Extracted(p.out.clone(),m))});
+   tell(j,&p.out,&p.found);let m=extract_as(&l,&p.out,p.root.as_deref(),&p.sel,&p.cfg,pw,j)?;Ok(Done::Extracted(flow::home(&p.found,&p.out),p.found.clone(),m))});
   return
  }
  let skip=Arc::new(AtomicBool::new(false));let give_up=skip.clone();
- let state=Mutex::new(Batch{left:p.files.iter().map(|f|(f.clone(),None)).collect(),bad:vec![],done:0,last:p.out.clone()});
+ let state=Mutex::new(Batch{left:p.files.iter().map(|f|(f.clone(),None)).collect(),bad:vec![],done:0,found:vec![]});
  self.start_pw(ctx,PathBuf::new(),p.pw.clone(),move|j,pw|state.lock().unwrap().run(&p,pw,give_up.load(Ordering::Relaxed),j));
  if let Some(r)=&mut self.pending{r.skip=Some(skip);}
  }
@@ -217,7 +230,7 @@ impl Screen{
  fn poll(&mut self,ctx:&egui::Context){
  // 작업창에서 환경설정을 보는 동안 작업은 계속하고, 결과는 설정을 닫은 뒤에 처리한다.
  if self.small.is_some()&&self.dlg=="환경설정"{return}
- let Some(t)=&self.task else{return};let Ok(r)=t.rx.try_recv()else{ctx.request_repaint_after(Duration::from_millis(100));return};self.task=None;
+ let Some(t)=&self.task else{return};let Ok(r)=t.rx.try_recv()else{ctx.request_repaint_after(Duration::from_millis(100));return};self.task=None;self.auto_at=None;
  let retry=self.pending.take();let back=std::mem::take(&mut self.back);
  // 물어서 받은 암호가 맞았으면, 열려 있는 같은 파일에서는 다시 묻지 않는다.
  if let (Ok(_),Some(v),Some(l))=(&r,&retry,&self.list){if v.asked&&v.path==l.path{self.key=v.pw.clone();}}
@@ -229,7 +242,7 @@ impl Screen{
  // 성공은 팝업 없이 아래 상태 줄에만 남긴다. 우클릭 작업은 설정에 따라 바로 닫는다.
  Ok(Done::Packed(p,pw,x))=>{self.last=Some(parent(&p).into());if self.after{open_folder(parent(&p))}self.announce(true,"압축을 마쳤습니다.",leaf(&p),parent(&p).into());if !self.finish(ctx,self.cfg.close_pack)&&self.small.is_none(){let note=format!("압축 완료 · {} · {}",leaf(&p),x.lines().next().unwrap_or_default());self.load(ctx,p,pw);self.note=note;}}
  Ok(Done::Each(p))=>{self.last=Some(parent(&p).into());if self.after{open_folder(parent(&p))}self.announce(true,"각각 압축을 마쳤습니다.",leaf(parent(&p)),parent(&p).into());self.finish(ctx,self.cfg.close_pack);self.note="각각 압축 완료".into();}
- Ok(Done::Extracted(p,x))=>{self.last=Some(p.clone());if self.after{open_folder(&p)}self.announce(false,"압축 풀기를 마쳤습니다.",x.lines().next().unwrap_or_default().into(),p.clone());self.finish(ctx,self.cfg.close_unpack);self.note=format!("풀기 완료 · {}",x.lines().next().unwrap_or_default());}
+ Ok(Done::Extracted(p,found,x))=>{self.last=Some(p.clone());if self.after{open_found(&p,&found)}else if !cfg!(test){reveal::later(found.clone())}self.announce(false,"압축 풀기를 마쳤습니다.",x.lines().next().unwrap_or_default().into(),p.clone());self.finish(ctx,self.cfg.close_unpack);self.note=format!("풀기 완료 · {} · {}",x.lines().next().unwrap_or_default().replace(" · 0개 제외","").replace(" · 이전 파일 보존 0개",""),flow::tail(&p,34));self.found=Some((self.note.clone(),p,found));}
  Ok(Done::Risk(p,names))=>self.warn(p,names),
  Ok(Done::Image(name,img))=>self.texture=Some((name,ctx.load_texture("사진",img,TextureOptions::LINEAR))),
  Err(e)if flow::cancelled(&e)=>{let quit=self.oneshot;self.step_back(back);if quit{ctx.send_viewport_cmd(ViewportCommand::Close);}self.note="작업을 취소했습니다.".into();}
@@ -283,7 +296,7 @@ impl Screen{
  "설치 폴더 열기"=>if let Ok(p)=std::env::current_exe(){open_folder(parent(&p))},
  "다른 이름으로 저장"=>{let l=l.unwrap();if let Some(p)=FileDialog::new().set_file_name(leaf(&l.path)).save_file(){let p=save_as(p,&kind(&l.path));self.start(ctx,move|j|{stage(j,"사본 저장",0,1);let mut t=tempfile::NamedTempFile::new_in(parent(&p))?;std::io::copy(&mut fs::File::open(&l.path)?,&mut t)?;t.persist_noclobber(&p)?;Ok(Done::Message(format!("저장 완료\n{}",p.display())))})}},
  "압축 풀기"|"자동 풀기"|"여기 풀기"|"이름 폴더에 풀기" if self.direct(a).is_some()=>{let l=l.unwrap();let mode=self.direct(a).unwrap();
-  self.after=cfg.open;let out=destination(&l,&base_of(&l.path,&cfg,mode),mode);self.unpack(ctx,Plan{list:Some(l),out,cfg,pw,..Default::default()});}
+  self.after=cfg.open;let to=flow::spot(&l,&Sel::new(),&base_of(&l.path,&cfg,mode),mode,&cfg);self.unpack(ctx,Plan{list:Some(l),cfg,pw,..Default::default()}.at(to));}
  "압축 풀기"|"지정 폴더에 풀기"|"선택 풀기"=>{let l=l.unwrap();self.path=base_of(&l.path,&cfg,1).display().to_string();self.after=cfg.open;self.pass=pw;self.mode=cfg.auto as usize;self.collision=cfg.collision;self.dlg=if a=="선택 풀기"{"선택 풀기"}else{"압축 풀기"};},
  "압축파일 검사"=>if let Some(l)=l{
     self.start_pw(ctx,l.path.clone(),pw,move|j,pw|{
@@ -485,7 +498,10 @@ impl Screen{
  if self.cfg.status||self.task.is_some()||!self.note.is_empty(){TopBottomPanel::bottom("status").frame(pad(colors.bar)).show(ctx,|ui|{if modal{ui.disable();}ui.horizontal_wrapped(|ui|{
  if let Some(l)=&l{let n=l.items.iter().filter(|x|!x.dir).count();ui.label(format!("파일 {n}개   ·   선택 {}개     원본 {}     압축 {}     절감 {}",self.sel.len(),human(l.total),human(l.packed),ratio(l.total,l.packed)));}
  else{ui.colored_label(dim,"열린 압축파일 없음");}
- ui.with_layout(Layout::right_to_left(Align::Center),|ui|{if let Some(t)=&mut self.task{let title=t.j.lock().unwrap().title.clone();if ui.button(format!("{title}   작업 보기")).clicked(){t.hidden=false}}else if !self.note.is_empty(){ui.label(&self.note);}else if l.is_some(){ui.colored_label(dim,"준비");}else{ui.colored_label(dim,RichText::new("Ctrl+O  열기       Ctrl+N  새 압축       F5  환경설정").size(13.));}});});});}
+ ui.with_layout(Layout::right_to_left(Align::Center),|ui|{if let Some(t)=&mut self.task{let title=t.j.lock().unwrap().title.clone();if ui.button(format!("{title}   작업 보기")).clicked(){t.hidden=false}}else if !self.note.is_empty(){
+ // 방금 푼 결과는 여기서 바로 열 수 있다. 다른 안내로 바뀌면 단추도 사라진다.
+ if let Some((_,home,found))=self.found.as_ref().filter(|f|f.0==self.note){if ui.button("푼 폴더 열기").clicked(){open_found(home,found);}}
+ ui.label(&self.note);}else if l.is_some(){ui.colored_label(dim,"준비");}else{ui.colored_label(dim,RichText::new("Ctrl+O  열기       Ctrl+N  새 압축       F5  환경설정").size(13.));}});});});}
  if let Some(l)=&l{
  if self.cfg.comment{TopBottomPanel::bottom("comment").frame(pad(panel)).show(ctx,|ui|{if modal{ui.disable();}ui.label(format!("설명   {}",l.comment));});}
  if self.cfg.tree{SidePanel::left("folders").resizable(true).default_width(195.).width_range(135. ..=320.).frame(pad(panel)).show(ctx,|ui|{if modal{ui.disable();}
@@ -508,7 +524,7 @@ impl Screen{
  Ok(Done::Image(name.clone(),ColorImage::from_rgba_unmultiplied([im.width()as usize,im.height()as usize],im.as_raw())))})}}
  }else{ui.label("폴더");}ui.separator();ui.label(name);}
  else{ui.colored_label(dim,"목록에서 파일을 선택하세요.");}
- ui.add_space(18.);ui.separator();ui.label(RichText::new("자동 풀기 위치").font(look::bold(13.)));ui.label(destination(l,&self.base(l),1).display().to_string());
+ ui.add_space(18.);ui.separator();ui.label(RichText::new("자동 풀기 위치").font(look::bold(13.)));ui.label(self.auto_place(l));
  });}
  }
  CentralPanel::default().frame(if l.is_none(){Frame::new().fill(colors.canvas)}else{pad(back)}).show(ctx,|ui|{if modal{ui.disable();}
@@ -530,11 +546,13 @@ impl Screen{
  if let Some(i)=self.jump.take(){ui.scroll_to_rect(Rect::from_min_size(pos2(clip.left(),top.y+i as f32*pitch),vec2(clip.width(),h)),Some(Align::Center));}
  for idx in first..end{let it=&rows[idx];let r=Rect::from_min_size(top+vec2(0.,idx as f32*pitch),vec2(w,h));let res=ui.interact(r,ui.id().with(("row",idx)),Sense::click_and_drag());
  // 누른 채 옮기면 끌어서 풀기를 시작한다. 고르지 않은 항목을 끌면 그것만 고른다.
- if res.drag_started_by(PointerButton::Primary){if !self.sel.contains(&it.name){self.sel=Sel::from([it.name.clone()]);}self.tug=true;ctx.request_repaint();}
+ if res.drag_started_by(PointerButton::Primary){if !self.sel.contains(&it.name){self.pick(&rows,idx,false,false);}self.tug=true;ctx.request_repaint();}
  // 고르지 않은 파일을 우클릭하면 그 파일만 고르고, 이미 고른 파일이면 선택을 유지한다.
- if res.secondary_clicked(){if !self.sel.contains(&it.name){self.sel=Sel::from([it.name.clone()]);}}
- else if res.clicked(){let ctrl=ctx.input(|i|i.modifiers.command);if !ctrl{self.sel.clear();}if !self.sel.insert(it.name.clone())&&ctrl{self.sel.remove(&it.name);}}
- if res.double_clicked(){if it.dir{nav=Some(it.name.clone());}else{view=Some(it.name.clone());}}
+ if res.secondary_clicked(){if !self.sel.contains(&it.name){self.pick(&rows,idx,false,false);}}
+ // 서로 다른 항목을 빠르게 누르거나 여러 개를 고르는 중인 것은 두 번 클릭으로 보지 않는다.
+ let twice=res.double_clicked()&&self.mark.as_deref()==Some(it.name.as_str())&&!ctx.input(|i|i.modifiers.command||i.modifiers.shift);
+ if res.clicked(){let m=ctx.input(|i|i.modifiers);self.pick(&rows,idx,m.command,m.shift);}
+ if twice{if it.dir{nav=Some(it.name.clone());}else{view=Some(it.name.clone());}}
  res.context_menu(|ui|{for a in ["선택 풀기","이름 바꾸기","파일 경로 복사","파일 삭제"]{if ui.add_enabled(self.enabled(a),Button::new(a)).clicked(){cmd=Some(a.into());ui.close_menu();}}});
  if self.sel.contains(&it.name)||res.hovered(){ui.painter().rect_filled(r,2.,if self.sel.contains(&it.name){ui.visuals().selection.bg_fill}else{panel});}
  let mut x=r.left();for i in 0..11{if !self.cfg.cols[i]{continue}let rect=Rect::from_min_size(pos2(x,r.top()),vec2(widths[i],h));let txt=match i{0=>short(&it.name).into(),1 if !it.dir=>human(it.size),2=>it.packed.map(human).unwrap_or_default(),3=>it.packed.map(|v|ratio(it.size,v)).unwrap_or_default(),4=>if it.dir{"폴더".into()}else{kind(Path::new(&it.name)).to_uppercase()},5=>it.date.clone(),6=>above(&it.name).into(),7=>it.method.clone(),8=>it.attr.clone(),9=>it.crc.clone(),10=>it.note.clone(),_=>String::new()};
@@ -547,6 +565,13 @@ impl Screen{
  });});
  self.shut=false;
  if let Some(c)=cmd{if self.dlg.is_empty()&&self.msg.is_empty(){self.command(ctx,&c)}}
+ }
+ /// 목록에서 누른 항목을 고른다. Shift는 앞서 누른 항목부터 여기까지, Ctrl은 하나씩 더하고 뺀다.
+ fn pick(&mut self,rows:&[Item],i:usize,ctrl:bool,shift:bool){
+ let name=&rows[i].name;let from=self.mark.as_ref().filter(|_|shift).and_then(|m|rows.iter().position(|r|r.name==*m));
+ if !ctrl{self.sel.clear();}
+ if let Some(a)=from{self.sel.extend(rows[a.min(i)..=a.max(i)].iter().map(|r|r.name.clone()));return}
+ if !self.sel.insert(name.clone())&&ctrl{self.sel.remove(name);}self.mark=Some(name.clone());
  }
  // 압축파일 안의 문서·사진을 임시 폴더에 풀어 기본 프로그램으로 연다.
  fn view_item(&mut self,ctx:&egui::Context,name:String){
@@ -587,6 +612,13 @@ impl Screen{
  /// 암호를 묻고 맞는지 확인한다. 맞으면 이 압축파일을 여는 동안 기억한다.
  fn unlock(&mut self,ctx:&egui::Context,l:Arc<List>,sel:Sel){
  let cfg=self.cfg.clone();self.start_pw(ctx,l.path.clone(),self.key.clone(),move|j,pw|{password::need(&l,&sel,pw)?;drag_out::probe(&l,&sel,&cfg,pw,j)?;Ok(Done::Ready)});
+ }
+ /// 자동 풀기를 누르면 풀릴 곳. 항목이 많아도 가볍도록 바뀔 때만 다시 찾는다.
+ fn auto_place(&mut self,l:&Arc<List>)->String{
+ if !self.auto_at.as_ref().is_some_and(|(k,d,c,_)|Arc::ptr_eq(k,l)&&*d==self.cfg.dest&&*c==self.cfg.collision){
+  let to=flow::spot(l,&Sel::new(),&self.base(l),1,&self.cfg);let p=if let [one]=&to.found[..]{one}else{&to.out};
+  self.auto_at=Some((l.clone(),self.cfg.dest.clone(),self.cfg.collision,p.display().to_string()));}
+ self.auto_at.as_ref().map(|a|a.3.clone()).unwrap_or_default()
  }
  fn base(&self,l:&List)->PathBuf{if self.cfg.dest.is_empty(){parent(&l.path).into()}else{PathBuf::from(&self.cfg.dest)}}
  fn add_inputs(&mut self,ui:&mut Ui){
@@ -723,16 +755,16 @@ impl Screen{
  let list=self.list.clone();let v=self.multi.clone();let sel=if d=="선택 풀기"{self.sel.clone()}else{Sel::new()};
  field(ui,"대상 폴더",&mut self.path);ui.horizontal(|ui|{if ui.button("찾아보기…").clicked(){if let Some(p)=FileDialog::new().pick_folder(){self.path=p.display().to_string();}}
  if d!="일괄 풀기"{choose(ui,"mode",&mut self.mode,&["지정 위치에 풀기","자동 풀기","파일명 폴더에 풀기"]);}});
- let mut out=PathBuf::from(&self.path);let mut risk=0;
- if d!="일괄 풀기"{let l=list.as_ref().unwrap();out=destination(l,&out,self.mode);ui.label(format!("최종 위치    {}",out.display()));
+ let out=PathBuf::from(&self.path);let mut risk=0;let mut cfg=self.cfg.clone();cfg.collision=self.collision;let mut to=flow::Spot{out:out.clone(),..Default::default()};
+ if d!="일괄 풀기"{let l=list.as_ref().unwrap();to=flow::spot(l,&sel,&out,self.mode,&cfg);let p=if let [one]=&to.found[..]{one}else{&to.out};ui.label(format!("최종 위치    {}",p.display()));
  let mut bytes=0;let mut n=0;for it in l.items.iter().filter(|x|wanted(x,&sel)&&!x.dir){n+=1;bytes+=it.size;if matches_ext(&it.name,&self.cfg.warn){risk+=1;}}
  ui.label(format!("대상 {n}개    /    {}    /    실행 주의 {risk}개",human(bytes)));}
  else{ui.label(format!("{}개 묶음 · 각각 이름 폴더에 풀기",v.len()));}
  ui.horizontal(|ui|{ui.label("이름 충돌");choose(ui,"collision",&mut self.collision,&DUPS);ui.checkbox(&mut self.after,"완료 후 열기");});
  ui.horizontal(|ui|{ui.label("암호 (필요한 경우)");ui.add(TextEdit::singleline(&mut self.pass).password(true));});
  if ui.add_enabled(!self.path.is_empty(),Button::new("압축 풀기")).clicked(){
- let mut cfg=self.cfg.clone();cfg.collision=self.collision;self.dlg="";let batch=d=="일괄 풀기";
- self.unpack(ctx,Plan{list:if batch{None}else{list},files:if batch{v}else{vec![]},out,sel,cfg,pw:self.pass.clone(),..Default::default()});}}
+ self.dlg="";let batch=d=="일괄 풀기";
+ self.unpack(ctx,Plan{list:if batch{None}else{list},files:if batch{v}else{vec![]},sel,cfg,pw:self.pass.clone(),..Default::default()}.at(to));}}
  "실행 파일 주의"=>{ui.label("열면 실행될 수 있는 파일이 들어 있습니다. 보낸 사람을 믿을 수 있을 때만 푸세요.");
  for n in self.risk.iter().take(8){ui.label(format!("·  {n}"));}if self.risk.len()>8{ui.label(format!("외 {}개",self.risk.len()-8));}
  if ui.button(if self.asking{"확인했습니다"}else{"그대로 풀기"}).clicked(){self.approve(ctx);}
@@ -852,3 +884,6 @@ mod menu_tests;
 #[cfg(test)]
 #[path="drag_tests.rs"]
 mod drag_tests;
+#[cfg(test)]
+#[path="ease_tests.rs"]
+mod ease_tests;

@@ -58,7 +58,7 @@ static HRESULT selection(IShellItemArray* items,Selection& out) {
         bool dir=known && (attrs&SFGAO_FOLDER) && !(attrs&SFGAO_STREAM);
         if(count==1) out.folder=dir;
         archives=archives && known && !dir && PathMatchSpecW(PathFindExtensionW(p.c_str()),
-            L".zip;.7z;.egg;.alz;.zipx;.jar;.apk;.cab;.tar;.tgz;.tbz;.tbz2;.txz;.gz;.bz2;.xz;.zst;.zstd");
+            L".zip;.7z;.egg;.alz;.zipx;.jar;.apk;.cab;.tar;.tgz;.tbz;.tbz2;.txz;.gz;.bz2;.xz;.zst;.zstd;.rar;.iso");
     }
     out.archives=archives;
     return S_OK;

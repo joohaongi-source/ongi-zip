@@ -11,7 +11,7 @@ pub const LEVELS:&[&str]=&["압축하지 않음","가장 빠르게","자동 최�
 pub const PURPOSE:&[&str]=&["균형","최대한 작게","최대한 빠르게","다른 사람과 공유","장기 보관","저사양 PC"];
 pub const COLS:&[&str]=&["이름","원본 크기","압축 크기","절감률","종류","수정 날짜","경로","압축 방식","속성","CRC","설명"];
 pub const RISK:&str="exe com scr cmd bat msi vbs js ps1 lnk url hta dll reg pif cpl iso jar wsf chm";
-pub const OPEN:&[&str]=&["zip","alz","egg","cab","zipx","jar","apk","7z","tar","tgz","tbz","tbz2","txz","gz","bz2","xz","zst","zstd","001"];
+pub const OPEN:&[&str]=&["zip","alz","egg","cab","zipx","jar","apk","7z","tar","tgz","tbz","tbz2","txz","gz","bz2","xz","zst","zstd","rar","iso","001"];
 #[derive(Clone,Serialize,Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -62,7 +62,10 @@ impl<W:Seek> Seek for Count<'_,W>{fn seek(&mut self,s:io::SeekFrom)->io::Result<
 pub fn parent(p:&Path)->&Path{p.parent().filter(|v|!v.as_os_str().is_empty()).unwrap_or(Path::new("."))}
 pub fn leaf(p:&Path)->String{p.file_name().unwrap_or_default().to_string_lossy().into_owned()}
 pub fn kind(p:&Path)->String{let s=leaf(p).to_lowercase();for ext in [".tar.gz",".tar.bz2",".tar.xz",".tar.zst"]{if s.ends_with(ext){return ext[1..].into()}}p.extension().unwrap_or_default().to_string_lossy().to_lowercase()}
-pub fn stem(p:&Path)->String{let n=leaf(p);let k=kind(p);if k.is_empty(){return n}n.get(..n.len().saturating_sub(k.len()+1)).filter(|s|!s.is_empty()).unwrap_or("압축 해제").into()}
+pub fn stem(p:&Path)->String{let n=leaf(p);let k=kind(p);if k.is_empty(){return n}
+ // 나눠진 RAR의 '사진.part1.rar'는 '사진'이 이름입니다.
+ if k=="rar"{if let Some((a,b))=n[..n.len()-4].rsplit_once('.'){if !a.is_empty()&&b.get(..4).is_some_and(|x|x.eq_ignore_ascii_case("part"))&&b.len()>4&&b[4..].bytes().all(|c|c.is_ascii_digit()){return a.into()}}}
+ n.get(..n.len().saturating_sub(k.len()+1)).filter(|s|!s.is_empty()).unwrap_or("압축 해제").into()}
 pub fn human(v:u64)->String{let mut f=v as f64;for u in ["B","KB","MB","GB","TB"]{if f<1024.||u=="TB"{return if u=="B"{format!("{v} B")}else{format!("{f:.2} {u}")}}f/=1024.}unreachable!()}
 pub fn ratio(size:u64,packed:u64)->String{if size==0{"—".into()}else{{let v=100.-100.*packed as f64/size as f64;if v.abs()<0.05&&v!=0.{format!("{v:.3}%")}else{format!("{v:.1}%")}}}}
 pub fn is_zip(k:&str)->bool{matches!(k,"zip"|"jar"|"apk"|"zipx")}
@@ -195,6 +198,8 @@ pub fn scan(path:&Path,s:&Settings,pw:&str,j:&Job)->Result<List>{
  }else if k=="7z"{let a=seven(f,pw,s)?;for e in &a.archive().files{
  ensure!(!e.is_anti_item&&e.windows_attributes&0x400==0,"지원하지 않는 링크 또는 삭제 항목");
  push(Item{name:e.name.clone(),dir:e.is_directory,size:e.size,packed:(e.compressed_size>0).then_some(e.compressed_size),method:"7Z".into(),crc:if e.has_crc{format!("{:08X}",e.crc)}else{String::new()},attr:format!("{:X}",e.windows_attributes),..Default::default()})?;}
+ }else if k=="rar"{drop(f);crate::rar::list(path,pw,j,&mut push)?;list.packed=list.packed.max(list.items.iter().filter_map(|x|x.packed).sum());
+ }else if k=="iso"{crate::iso::walk(&f,j,|it,_|push(it))?;
  }else if is_tar(&k){let r=stream(&k,f)?;let mut a=tar::Archive::new(r.take((s.limit<<30)+64*1024*1024));for x in a.entries()?{let e=x?;let t=e.header().entry_type();ensure!(t.is_dir()||t.is_file(),"보호를 위해 TAR 링크와 장치 파일을 차단했습니다");let raw=e.path()?.to_str().context("파일명 인코딩 오류")?.to_owned();let name=raw.trim_start_matches("./");if name.is_empty()||name=="."{continue}
  push(Item{name:name.into(),dir:t.is_dir(),size:e.size(),method:k.clone(),date:e.header().mtime().ok().and_then(|m|time::OffsetDateTime::from_unix_timestamp(m as i64).ok()).map(|t|t.date().to_string()).unwrap_or_default(),..Default::default()})?;}
  }else{let mut r=stream(&k,f)?;let size=io::copy(&mut Meter((&mut r).take((s.limit<<30)+1),j),&mut io::sink())?;ensure!(size<=s.limit<<30,"해제 용량 제한 초과");push(Item{name:stem(path),size,method:k,packed:Some(list.packed),..Default::default()})?;}
@@ -211,6 +216,8 @@ pub fn visit(list:&List,s:&Settings,pw:&str,sel:&BTreeSet<String>,j:&Job,mut cb:
  ensure!(clean(&filename(e.name_raw(),&e.name()?,s))?==it.name&&e.size()==it.size,"압축파일이 변경되었습니다");feed(it,&mut e)?;}
  }else if k=="7z"{let mut a=seven(f,pw,s)?;let mut err=None;let mut index:BTreeMap<_,_>=list.items.iter().map(|it|(it.name.as_str(),it)).collect();
  let res=a.for_each_entries(|e,rd|{let x=(||->Result<()>{let it=index.remove(clean(&e.name)?.as_str()).context("7Z 목록이 변경되었습니다")?;ensure!(e.size==it.size&&e.is_directory==it.dir,"7Z 항목이 변경되었습니다");feed(it,rd)})();if let Err(e)=x{err=Some(e);return Ok(false)}Ok(true)});if let Some(e)=err{return Err(e)}res?;
+ }else if k=="rar"{drop(f);crate::rar::walk(&list.path,pw,j,|i|list.items.get(i).is_some_and(|x|wanted(x,sel)),|i,it,r|{let old=list.items.get(i).context("목록 변경")?;ensure!(old.name==it.name&&old.size==it.size&&old.dir==it.dir,"압축파일이 변경되었습니다");feed(old,r)})?;
+ }else if k=="iso"{let mut i=0;crate::iso::walk(&f,j,|it,r|{let old=list.items.get(i).context("목록 변경")?;i+=1;ensure!(old.name==it.name&&old.size==it.size&&old.dir==it.dir,"압축파일이 변경되었습니다");feed(old,r)})?;
  }else if is_tar(&k){let mut a=tar::Archive::new(stream(&k,f)?);let mut i=0;for x in a.entries()?{let mut e=x?;let name=e.path()?.to_string_lossy().trim_start_matches("./").to_owned();if name.is_empty()||name=="."{continue}
  let it=list.items.get(i).context("목록 변경")?;ensure!(clean(&name)?==it.name,"파일명 불일치");i+=1;feed(it,&mut e)?;}
  let mut r=a.into_inner();io::copy(&mut r.by_ref().take(1<<20),&mut io::sink())?;
@@ -260,7 +267,9 @@ pub fn destination(list:&List,base:&Path,mode:usize)->PathBuf{
  let mut roots=list.items.iter().map(|it|it.name.split('/').next().unwrap());let first=roots.next();
  if mode==2||mode==1&&roots.any(|x|Some(x)!=first){base.join(stem(&list.path))}else{base.to_owned()}
 }
-pub fn extract(list:&List,base:&Path,sel:&BTreeSet<String>,s:&Settings,pw:&str,j:&Job)->Result<String>{
+pub fn extract(list:&List,base:&Path,sel:&BTreeSet<String>,s:&Settings,pw:&str,j:&Job)->Result<String>{extract_as(list,base,None,sel,s,pw,j)}
+/// root가 있으면 압축파일 안의 맨 위 폴더를 그 이름으로 바꿔 풉니다.
+pub fn extract_as(list:&List,base:&Path,root:Option<&str>,sel:&BTreeSet<String>,s:&Settings,pw:&str,j:&Job)->Result<String>{
  ensure!(base.is_absolute(),"절대 경로를 선택하세요");safe_dirs(base)?;
  let total:u64=list.items.iter().filter(|x|wanted(x,sel)).map(|x|x.size).sum();
  ensure!(total<=s.limit<<30&& (kind(&list.path)!="7z"||list.total<=s.limit<<30),"설정한 해제 용량 제한을 초과합니다");
@@ -271,7 +280,7 @@ pub fn extract(list:&List,base:&Path,sel:&BTreeSet<String>,s:&Settings,pw:&str,j
  let mut outs:Vec<Option<PathBuf>>=vec![None;list.items.len()];let mut folders=vec![];let mut skipped=0;let mut reserved=HashSet::new();let mut dirs=Dirs::default();
  stage(j,"받는 곳 확인하는 중",0,list.items.iter().filter(|x|wanted(x,sel)).count());
  for (i,it) in list.items.iter().enumerate().filter(|(_,x)|wanted(x,sel)){
- checkpoint(j)?;j.lock().unwrap().n+=1;let mut out=base.join(clean(&it.name)?);let known=dirs.check(parent(&out))?;
+ checkpoint(j)?;j.lock().unwrap().n+=1;let name=clean(&it.name)?;let mut out=base.join(match (root,name.split_once('/')){(Some(r),Some((_,rest)))=>format!("{r}/{rest}"),(Some(r),None)=>r.into(),_=>name});let known=dirs.check(parent(&out))?;
  if it.dir {dirs.check(&out)?;folders.push(out);continue}
  let exists=known&&out.exists();
  if matches_ext(&it.name,&s.exclude)||exists&&s.collision==1 {skipped+=1;continue}

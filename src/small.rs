@@ -71,6 +71,7 @@ impl Screen{
    // 파일 이름이 비어도 줄 높이를 지켜 창 크기가 흔들리지 않게 한다.
    let name=if p.file.is_empty(){" "}else{&p.file};
    ui.add(Label::new(name).truncate());
+   if self.small==Some(Work::Unpack){ui.add(Label::new(if p.detail.is_empty(){" "}else{&p.detail}).truncate());}
   }
   ui.separator();
   ui.horizontal(|ui|{

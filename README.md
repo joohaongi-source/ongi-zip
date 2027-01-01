@@ -31,7 +31,7 @@ Download from the **[Latest Release](https://github.com/joohaongi-source/ongi-zi
 ## Key Features
 
 - **Fast Compression & Extraction**: Supports `ZIP`, `7Z`, `TAR`, `TAR.GZ`, `TAR.XZ`, `GZ`, `XZ`, `BZ2`, and `ZST` (multi-threaded Zstd).
-- **Additional Read Support**: Opens `JAR`, `APK`, `ZIPX`, `TGZ`, `TBZ`, `TBZ2`, `TXZ`, `CAB`, and basic unencrypted `ALZ`/`EGG` archives.
+- **Additional Read Support**: Opens `JAR`, `APK`, `ZIPX`, `TGZ`, `TBZ`, `TBZ2`, `TXZ`, `CAB`, `RAR` (RAR5, encrypted and multi-volume), `ISO`, and basic unencrypted `ALZ`/`EGG` archives.
 - **Smart Auto-Extract**: Automatically creates a subfolder when an archive has multiple top-level items so your folder stays clean.
 - **Built-in Image Preview & Encoding Switch**: Preview images directly inside archives without extracting; switch filename encoding (`F5`) to fix garbled Korean/CJK filenames cleanly.
 - **AES-256 Encryption & Integrity Test**: Create password-protected `ZIP`/`7Z` archives and test archive integrity with `Ctrl+T`.
@@ -76,6 +76,7 @@ Full notes (Korean): [CHANGELOG.md](./CHANGELOG.md)
 | `TAR`, `TAR.GZ`, `TAR.XZ` | Yes | Yes |
 | `GZ`, `XZ`, `BZ2`, `ZST` | Single file | Yes |
 | `JAR`, `APK`, `ZIPX`, `TGZ`, `TBZ`, `TBZ2`, `TXZ`, `CAB` | — | Read / Extract |
+| `RAR`, `ISO` | — | Yes | RAR5, encrypted, multi-volume / UDF 1.x, Joliet, Rock Ridge |
 | `ALZ`, `EGG` | — | Basic unencrypted single-block read |
 | `.001` numeric split | Yes | Join |
 

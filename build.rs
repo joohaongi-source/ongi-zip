@@ -31,10 +31,10 @@ fn main(){
  let version=get(entry,"version");let id=format!("{name}-{version}");let mut spdx=String::from("unverified");let mut count=0;
  if let Some(folder)=folders.iter().map(|r|r.join(&id)).find(|p|p.is_dir()){
  if let Ok(toml)=fs::read_to_string(folder.join("Cargo.toml")){let tag=get(&toml,"license");if !tag.is_empty(){spdx=tag;}}
- let mut dirs=vec![folder.clone()];for sub in ["LICENSES","licenses","license","zstd","zlib","src","bzip2","libz-sys","lib","assets","fonts"]{let d=folder.join(sub);if d.is_dir(){dirs.push(d)}}
+ let mut dirs=vec![folder.clone()];for sub in ["LICENSES","licenses","license","zstd","zlib","src","bzip2","libz-sys","lib","assets","fonts","vendor/unrar"]{let d=folder.join(sub);if d.is_dir(){dirs.push(d)}}
  for d in dirs{for f in fs::read_dir(d).into_iter().flatten().flatten(){
  let n=f.file_name().to_string_lossy().to_uppercase();
- if !["LICENSE","LICENCE","COPYING","NOTICE","COPYRIGHT","UNLICENSE","OFL"].iter().any(|k|n.starts_with(k))||!f.path().is_file(){continue}
+ if !["LICENSE","LICENCE","COPYING","NOTICE","COPYRIGHT","UNLICENSE","OFL","ACKNOW"].iter().any(|k|n.starts_with(k))||!f.path().is_file(){continue}
  if let Ok(t)=fs::read_to_string(f.path()){if t.len()<300000{licenses.entry(t).or_default().insert(id.clone());count+=1;}}
  }}}
  table+=&format!("{name}\t{version}\t{spdx}\t{count}\t{}\n",get(entry,"checksum"));
