@@ -53,7 +53,7 @@ pub struct Screen{
 /// 지금 속도라면 창을 띄우기 전에 끝날 작업인지. 사람이 기다림을 느끼기 전인 0.45초까지만 본다.
 fn soon(p:&Progress,spent:Duration)->bool{
  const START:Duration=Duration::from_millis(60);const LAST:Duration=Duration::from_millis(450);
- spent<START||spent<LAST&&!p.pause&&(matches!(p.title.as_str(),"마무리하는 중"|"무결성 검사")||p.total>0&&p.done as f64/p.total as f64>=spent.as_secs_f64()/LAST.as_secs_f64())
+ spent<START||spent<LAST&&!p.pause&&(matches!(p.title.as_str(),"마무리하는 중"|"무결성 검사"|"목록 읽기"|"받는 곳 확인하는 중")||p.title=="대상 분석"&&spent<START*2||p.total>0&&p.done as f64/p.total as f64>=spent.as_secs_f64()/LAST.as_secs_f64())
 }
 fn choose(ui:&mut Ui,id:&str,value:&mut usize,labels:&[&str]){
  *value=(*value).min(labels.len()-1);
