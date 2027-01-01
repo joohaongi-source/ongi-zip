@@ -50,6 +50,11 @@ pub struct Screen{
  /// 창보다 먼저 시작한 작업이 끝났을 때 깨울 화면.
  wake:Arc<std::sync::OnceLock<egui::Context>>,
 }
+/// 지금 속도라면 창을 띄우기 전에 끝날 작업인지. 사람이 기다림을 느끼기 전인 0.45초까지만 본다.
+fn soon(p:&Progress,spent:Duration)->bool{
+ const START:Duration=Duration::from_millis(60);const LAST:Duration=Duration::from_millis(450);
+ spent<START||spent<LAST&&!p.pause&&(matches!(p.title.as_str(),"마무리하는 중"|"무결성 검사")||p.total>0&&p.done as f64/p.total as f64>=spent.as_secs_f64()/LAST.as_secs_f64())
+}
 fn choose(ui:&mut Ui,id:&str,value:&mut usize,labels:&[&str]){
  *value=(*value).min(labels.len()-1);
  ComboBox::from_id_salt(id).selected_text(labels[*value]).width(164.).show_ui(ui,|ui|{for (i,t) in labels.iter().enumerate(){ui.selectable_value(value,i,*t);}});
@@ -814,8 +819,8 @@ self.message(ui,ctx);});if !open{self.msg.clear()}return}
  pub fn head_start(&mut self)->Option<Job>{
  if !matches!(self.launch.as_ref()?.0.as_str(),"--zip"|"--quick"|"--7z"|"--each"|"--new"|"--here"|"--auto"|"--named")||self.small.is_none(){return None}
  self.prepare();let ctx=egui::Context::default();let (flag,v)=self.launch.take()?;self.open_with(&ctx,&flag,v);
- // 풀기는 목록을 읽은 다음에 시작되므로 그것까지 보고 넘긴다. 아주 작은 작업은 여기서 끝난다.
- let start=Instant::now();while self.task.is_some()&&start.elapsed()<Duration::from_millis(60){std::thread::sleep(Duration::from_millis(1));self.poll(&ctx);}
+ // 금방 끝날 작업이면 창을 준비하느라 더 걸리지 않게 조금 기다려 본다. 오래 걸릴 것 같으면 바로 창을 띄운다.
+ let start=Instant::now();while self.task.as_ref().is_some_and(|t|soon(&t.j.lock().unwrap(),start.elapsed())){std::thread::sleep(Duration::from_millis(1));self.poll(&ctx);}
  self.task.as_ref().map(|t|t.j.clone())
  }
  /// 미리 시작한 작업이 벌써 끝났고 물을 것도 보여 줄 것도 없으면 창을 띄울 필요가 없다.

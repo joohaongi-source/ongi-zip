@@ -352,3 +352,10 @@ fn 바로_하는_작업은_창보다_먼저_시작한다(){
  let keep=Settings{close_pack:false,..Default::default()};let mut s=screen(keep,"--zip",&[&f]);s.head_start();assert!(!drive(&mut s));assert!(!s.over());assert_eq!(s.dlg,"작업 완료");
  let risky=zip_of(d.path(),"실행.zip",&[("a.exe",b"1")],"");let mut s=screen(Settings::default(),"--named",&[&risky]);s.head_start();assert!(!drive(&mut s));assert_eq!(s.dlg,"실행 파일 주의");assert!(!d.path().join("실행").exists());
 }
+#[test]
+#[allow(non_snake_case)]
+fn 금방_끝날_작업만_창을_미룬다(){
+ let ms=Duration::from_millis;let p=|title:&str,done:u64|Progress{title:title.into(),done,total:100,..Default::default()};
+ assert!(soon(&p("압축 중",0),ms(30)));assert!(soon(&p("압축 중",50),ms(100)));assert!(!soon(&p("압축 중",5),ms(100)));
+ assert!(soon(&p("무결성 검사",0),ms(300)));assert!(!soon(&p("무결성 검사",99),ms(460)));assert!(!soon(&Progress::default(),ms(70)));
+}
