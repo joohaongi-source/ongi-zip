@@ -7,11 +7,11 @@ Free for personal, commercial, educational, and public-sector use — with **no 
 
 ---
 
-## Download (v0.4.1)
+## Download (v0.5.0)
 
 Download from the **[Latest Release](https://github.com/joohaongi-source/ongi-zip/releases/latest)**:
 
-- **`ONGI.ZIP.Setup.0.4.1.exe`** — Standard Windows installer
+- **`ONGI.ZIP.Setup.0.5.0.exe`** — Standard Windows installer
   - Default install path: `C:\Program Files\ONGI\ONGI ZIP`
   - Includes a **folder selection step** (`[Browse]`) so you can install anywhere you prefer
   - Optional Desktop shortcut & Windows Explorer right-click menu registration
@@ -40,6 +40,13 @@ Download from the **[Latest Release](https://github.com/joohaongi-source/ongi-zi
 - **Numeric Split & Join (`.001`)**: Split large archives by MiB and recombine with SHA-256 verification.
 
 ---
+
+## What's New in v0.5.0 (2027-01-01)
+
+- Opens and extracts RAR and ISO. If a folder with the same name exists, extracts to a new one such as `Photos (2)`.
+- New look with large icons and a dark navy default theme; the seven themes now have clearly different colors.
+- Faster compression of many mid-size files, and faster extraction of large ZIPs made by ONGI ZIP.
+- RAR/ISO extraction and the new themes have not been checked on a real PC yet.
 
 ## What's New in v0.4.1 (2027-01-01)
 
@@ -76,7 +83,7 @@ Full notes (Korean): [CHANGELOG.md](./CHANGELOG.md)
 | `TAR`, `TAR.GZ`, `TAR.XZ` | Yes | Yes |
 | `GZ`, `XZ`, `BZ2`, `ZST` | Single file | Yes |
 | `JAR`, `APK`, `ZIPX`, `TGZ`, `TBZ`, `TBZ2`, `TXZ`, `CAB` | — | Read / Extract |
-| `RAR`, `ISO` | — | Yes | RAR5, encrypted, multi-volume / UDF 1.x, Joliet, Rock Ridge |
+| `RAR`, `ISO` | — | Yes (RAR5, encrypted, multi-volume / UDF 1.x, Joliet, Rock Ridge) |
 | `ALZ`, `EGG` | — | Basic unencrypted single-block read |
 | `.001` numeric split | Yes | Join |
 
