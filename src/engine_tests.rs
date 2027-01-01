@@ -161,3 +161,32 @@ fn mixed_sizes_keep_order_and_stored_damage_is_found(){
  let mut bad=fs::read(&z).unwrap();bad[at]^=1;let b=t.path().join("b.zip");put(&b,&bad);let l=scan(&b,&s,"",&j).unwrap();assert!(verify_with(&l,&s,"",&job(),&pieces).is_err());
  let out=t.path().join("bad");assert!(extract(&l,&out,&Default::default(),&s,"",&job()).is_err()&&!out.exists());no_temp(t.path());
 }
+
+#[test]
+fn ahead_reads_the_same_bytes_with_fewer_requests(){
+ let t=tempfile::tempdir().unwrap();let p=t.path().join("a");let v=mixed(700_001);put(&p,&v);let mut a=Ahead::open(&p).unwrap();let mut x=7u32;let mut b=vec![0;200_000];
+ for _ in 0..3000{x^=x<<13;x^=x>>17;x^=x<<5;let at=x as usize%(v.len()+50);let n=[1,30,46,4096,8192,65536,150_000][(x>>20)as usize%7];
+  a.seek(io::SeekFrom::Start(at as u64)).unwrap();let mut got=0;while got<n{let k=a.read(&mut b[got..n]).unwrap();if k==0{break}got+=k;}
+  let want=&v[at.min(v.len())..(at+n).min(v.len())];assert!(&b[..got]==want,"{at} {n}");assert_eq!(a.stream_position().unwrap(),(at+got)as u64);}
+ // 압축파일의 항목 머리처럼 8KB마다 30바이트씩 읽기
+ let mut a=Ahead::open(&p).unwrap();for i in 0..80{a.seek(io::SeekFrom::Start(i*8192)).unwrap();a.read_exact(&mut b[..30]).unwrap();assert!(b[..30]==v[i as usize*8192..][..30]);}
+ assert!(a.asked<=12,"{}",a.asked);
+}
+#[test]
+fn outdated_sizes_are_read_again(){
+ let t=tempfile::tempdir().unwrap();let f=t.path().join("글.txt");put(&f,&mixed(3000));let j=job();let s=Settings::default();let mut times=0;
+ // 목록의 크기가 틀리면 모든 형식에서 정확한 크기로 한 번 다시 한다.
+ for ext in ["zip","7z","tar.gz","gz"]{for wrong in [0,100,5000,2<<20,20<<20]{let z=t.path().join(format!("a{times}.{ext}"));times+=1;let mut n=0;
+  gathered(&[f.clone()],&j,|mut src|{n+=1;if n==1{src[0].size=wrong;}create_from(&[f.clone()],src,&z,&s,"",&j)}).unwrap();assert_eq!(n,2,"{ext} {wrong}");
+  let l=scan(&z,&s,"",&j).unwrap();assert_eq!(l.total,3000);verify(&l,&s,"",&j).unwrap();}}
+ // 계속 바뀌는 파일은 끝없이 반복하지 않고 알린다.
+ let z=t.path().join("b.zip");let mut n=0;let e=gathered(&[f.clone()],&j,|mut src|{n+=1;src[0].size=9;create_from(&[f.clone()],src,&z,&s,"",&j)}).unwrap_err();assert_eq!((n,format!("{e}")),(2,"압축 도중 파일 크기 변경".into()));
+ assert!(!z.exists());no_temp(t.path());
+}
+#[test]
+fn files_grown_through_a_hard_link_are_packed_whole(){
+ // 하드 링크로 커진 파일은 폴더 목록에 예전 크기로 남을 수 있다.
+ let t=tempfile::tempdir().unwrap();let d=t.path().join("d");put(&d.join("a.txt"),b"old");let other=t.path().join("other.txt");fs::hard_link(d.join("a.txt"),&other).unwrap();
+ fs::OpenOptions::new().append(true).open(&other).unwrap().write_all(&mixed(5000)).unwrap();
+ let z=t.path().join("a.zip");create(&[d],&z,&Settings::default(),"",&job()).unwrap();let v=plain(&z,"d/a.txt","").unwrap();assert!(v.len()==5003&&v[3..]==mixed(5000));
+}
