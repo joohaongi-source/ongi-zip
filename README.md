@@ -7,11 +7,11 @@ Free for personal, commercial, educational, and public-sector use — with **no 
 
 ---
 
-## Download (v0.5.0)
+## Download (v0.5.1)
 
 Download from the **[Latest Release](https://github.com/joohaongi-source/ongi-zip/releases/latest)**:
 
-- **`ONGI.ZIP.Setup.0.5.0.exe`** — Standard Windows installer
+- **`ONGI.ZIP.Setup.0.5.1.exe`** — Standard Windows installer
   - Default install path: `C:\Program Files\ONGI\ONGI ZIP`
   - Includes a **folder selection step** (`[Browse]`) so you can install anywhere you prefer
   - Optional Desktop shortcut & Windows Explorer right-click menu registration
@@ -40,6 +40,10 @@ Download from the **[Latest Release](https://github.com/joohaongi-source/ongi-zi
 - **Numeric Split & Join (`.001`)**: Split large archives by MiB and recombine with SHA-256 verification.
 
 ---
+
+## What's New in v0.5.1 (2027-01-01)
+
+- Faster compression of folders with many small files. Extraction speed is unchanged.
 
 ## What's New in v0.5.0 (2027-01-01)
 
